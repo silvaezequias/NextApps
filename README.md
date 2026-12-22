@@ -2,7 +2,59 @@
 
 **NextApps** é um launcher de aplicativos organizado por **organizações** e **grupos**. Cada organização tem o seu catálogo de apps, e o NextApps cuida do ciclo de vida completo de cada app instalado: download, instalação, versão, atualizações e remoção.
 
-> Status: ideia e planejamento. Este repositório ainda contém apenas a documentação.
+> Status: primeira versão funcional (0.1.0), com servidor, painel de administração e launcher para Windows.
+
+## Como rodar
+
+Precisa do [Node.js](https://nodejs.org) 24 ou mais novo.
+
+### 1. Servidor e painel
+
+```powershell
+cd server
+npm start
+```
+
+Abra http://localhost:4600. No primeiro acesso, o painel pede o código que aparece na janela do servidor e cria a conta do dono, a organização **Magistral Prime Fórmulas** e os apps listados abaixo, ainda sem versão publicada.
+
+| Variável | Padrão | Para que serve |
+|---|---|---|
+| `HOST` | `127.0.0.1` | Use `0.0.0.0` para as outras máquinas da rede acessarem. |
+| `PORT` | `4600` | Porta do servidor. |
+| `DATA_DIR` | `server/data` | Banco de dados e arquivos dos apps. **Faça backup desta pasta.** |
+
+O servidor fala HTTP. Dentro da rede local isso funciona, mas as senhas e os programas trafegam sem criptografia. Para acesso pela internet, coloque-o atrás de HTTPS: o launcher recusa HTTP fora da rede local.
+
+### 2. Launcher
+
+```powershell
+cd launcher
+npm install
+npm start
+```
+
+`npm run dist` gera o instalador em `launcher/dist`. Se der erro de arquivo não encontrado em `StdUtils.nsh`, mova o projeto para um caminho mais curto, como `C:\projetos\NextApps`.
+
+### Publicar um app
+
+No painel, abra **Apps → Versões** e envie:
+
+- um `.exe` que abre sem instalar (portátil); ou
+- um `.zip` com a pasta do app, informando qual arquivo abre o programa.
+
+Sistemas web não têm versão: preencha o **Link** em **Editar**. Lá também dá para trocar o logo do app.
+
+Cada versão fica em uma pasta própria, e uma atualização troca de pasta. Por isso o app deve gravar seus dados em `%APPDATA%`, e não ao lado do `.exe`.
+
+### Testes
+
+`npm test` dentro de `server` e de `launcher`.
+
+### Estrutura
+
+- `server/`: API, banco SQLite e painel de administração, sem dependências externas.
+- `launcher/`: app Electron. As regras de instalação ficam em `src/core.js`, separadas da interface.
+- `design/`: identidade visual em preto e branco, com fonte, estilos e os logos dos apps. Veja [design/README.md](design/README.md).
 
 ---
 
@@ -98,8 +150,14 @@ Levantamento dos projetos já desenvolvidos ou em andamento para a empresa. Algu
 
 ## Próximos passos
 
-- [ ] Definir a stack do launcher (desktop) e do servidor de catálogo.
-- [ ] Modelar organizações, grupos, apps e versões.
-- [ ] Definir o formato de pacote de cada app e o processo de publicação de versões.
-- [ ] Implementar download direto, instalação e atualização.
-- [ ] Cadastrar a organização **Magistral Prime Fórmulas** e publicar os primeiros apps.
+- [x] Definir a stack do launcher e do servidor de catálogo.
+- [x] Modelar organizações, grupos, apps e versões.
+- [x] Implementar download direto, instalação, atualização, rollback e desinstalação.
+- [x] Inventário de máquinas e canal beta.
+- [x] Identidade visual e logo de cada app.
+- [ ] Aplicar a identidade visual nos apps da empresa.
+- [ ] Escolher a máquina do servidor e publicar os primeiros apps.
+- [ ] Atualização automática do próprio launcher.
+- [ ] Iniciar o launcher junto com o Windows.
+- [ ] Suporte a apps com instalador tradicional (`.msi` e setup) e a extensões de navegador.
+- [ ] Assinatura digital do instalador, para o Windows não exibir alerta.

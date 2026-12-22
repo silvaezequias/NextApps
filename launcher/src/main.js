@@ -1,0 +1,166 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, net, safeStorage, shell, Tray } from 'electron';
+import { Launcher } from './core.js';
+
+const CHECK_EVERY = 10 * 60_000;
+// Pasta local (não a de perfil móvel): os apps podem ser grandes.
+const root = process.env.NEXTAPPS_HOME ?? path.join(process.env.LOCALAPPDATA ?? app.getPath('appData'), 'NextApps', 'data');
+app.setPath('userData', path.join(root, 'electron'));
+
+let win;
+let tray;
+let core;
+let quitting = false;
+
+const send = (channel, data) => win && !win.isDestroyed() && win.webContents.send(channel, data);
+const pushView = () => send('view', core.view());
+
+function shortcutPath(name) {
+  return path.join(app.getPath('desktop'), `${name.replace(/[<>:"/\\|?*\x00-\x1f]/g, ' ').trim()}.lnk`);
+}
+const iconFile = (appId) => path.join(root, 'icons', `${core.install(appId).appId}.ico`);
+// Um .ico com uma única imagem PNG de 256x256.
+function saveIcon(appId, pngBase64) {
+  const png = Buffer.from(pngBase64, 'base64');
+  const head = Buffer.alloc(22);
+  head.writeUInt16LE(1, 2);
+  head.writeUInt16LE(1, 4);
+  head.writeUInt16LE(1, 10);
+  head.writeUInt16LE(32, 12);
+  head.writeUInt32LE(png.length, 14);
+  head.writeUInt32LE(22, 18);
+  fs.mkdirSync(path.join(root, 'icons'), { recursive: true });
+  fs.writeFileSync(iconFile(appId), Buffer.concat([head, png]));
+}
+function writeShortcut(appId) {
+  const target = core.entryPath(appId);
+  const icon = iconFile(appId);
+  if (!shell.writeShortcutLink(shortcutPath(core.install(appId).name), {
+    target, cwd: path.dirname(target), ...(fs.existsSync(icon) && { icon, iconIndex: 0 }),
+  })) {
+    throw new Error('Não foi possível criar o atalho.');
+  }
+}
+// O caminho muda a cada versão: mantém o atalho criado por nós apontando para a atual.
+function ownShortcut(appId) {
+  const i = core.install(appId);
+  if (!i) return null;
+  const file = shortcutPath(i.name);
+  try {
+    const appDir = path.join(core.appsDir, i.orgId, i.appId) + path.sep;
+    return shell.readShortcutLink(file).target.toLowerCase().startsWith(appDir.toLowerCase()) ? file : null;
+  } catch {
+    return null;
+  }
+}
+async function changeVersion(appId, fn) {
+  const had = ownShortcut(appId);
+  await fn();
+  if (had) writeShortcut(appId);
+}
+
+const actions = {
+  view: () => {},
+  login: (data) => core.login(data),
+  logout: () => core.logout(),
+  selectOrg: (slug) => core.selectOrg(slug),
+  refresh: async () => { await core.refresh(); await core.autoUpdate(actions.install); },
+  install: (id, version) => changeVersion(id, () => core.installApp(id, version)),
+  rollback: (id) => changeVersion(id, () => core.rollback(id)),
+  uninstall: async (id) => {
+    const shortcut = ownShortcut(id);
+    const { response } = await dialog.showMessageBox(win, {
+      type: 'question', buttons: ['Desinstalar', 'Cancelar'], defaultId: 1, cancelId: 1,
+      message: `Desinstalar ${core.install(id)?.name ?? 'este app'}?`,
+      detail: 'Os arquivos do app serão apagados deste computador, inclusive os que ele gravou na própria pasta.',
+    });
+    if (response !== 0) return;
+    await core.uninstall(id);
+    if (shortcut) await shell.trashItem(shortcut).catch(() => {});
+  },
+  shortcut: (id, png) => {
+    if (png) saveIcon(id, png);
+    writeShortcut(id);
+  },
+  open: async (id) => {
+    const web = core.catalog?.apps.find((a) => a.id === id)?.url;
+    if (web) {
+      if (!/^https?:\/\//i.test(web)) throw new Error('Link inválido.');
+      return shell.openExternal(web);
+    }
+    const error = await shell.openPath(core.entryPath(id));
+    if (error) throw new Error(`O Windows não conseguiu abrir o app: ${error}`);
+  },
+};
+
+ipcMain.handle('call', async (_e, action, ...args) => {
+  let error = null;
+  try {
+    if (!Object.hasOwn(actions, action)) throw new Error('Ação desconhecida.');
+    const pending = actions[action](...args);
+    pushView();
+    await pending;
+  } catch (e) {
+    error = e.message;
+  }
+  return { error, view: core.view() };
+});
+
+async function check() {
+  try {
+    await core.refresh();
+    await core.autoUpdate(actions.install);
+  } catch { /* tenta de novo no próximo ciclo */ }
+  pushView();
+}
+
+function show() {
+  if (win.isMinimized()) win.restore();
+  win.show();
+  win.focus();
+}
+
+if (!app.requestSingleInstanceLock()) app.quit();
+else {
+  app.on('second-instance', () => win && show());
+  app.on('before-quit', () => { quitting = true; });
+  app.whenReady().then(() => {
+    core = new Launcher({
+      root,
+      fetch: (url, init) => net.fetch(url, init),
+      protect: (s) => safeStorage.encryptString(s).toString('base64'),
+      unprotect: (s) => safeStorage.decryptString(Buffer.from(s, 'base64')),
+      onProgress: (p) => send('progress', p),
+    });
+    Menu.setApplicationMenu(null);
+    const icon = nativeImage.createFromPath(path.join(import.meta.dirname, 'ui', 'icon.png'));
+    win = new BrowserWindow({
+      width: 1080, height: 720, minWidth: 720, minHeight: 480, title: 'NextApps', icon, show: false,
+      titleBarStyle: 'hidden', titleBarOverlay: { color: '#000000', symbolColor: '#ffffff', height: 48 },
+      webPreferences: { preload: path.join(import.meta.dirname, 'preload.cjs'), sandbox: true, contextIsolation: true },
+    });
+    win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+    win.webContents.on('will-navigate', (e) => e.preventDefault());
+    win.once('ready-to-show', () => win.show());
+    // Fechar a janela mantém o launcher na bandeja, cuidando das atualizações.
+    win.on('close', (e) => {
+      if (quitting) return;
+      e.preventDefault();
+      win.hide();
+    });
+    win.loadFile(path.join(import.meta.dirname, 'ui', 'index.html'));
+
+    tray = new Tray(icon.resize({ width: 16, height: 16 }));
+    tray.setToolTip('NextApps');
+    tray.setContextMenu(Menu.buildFromTemplate([
+      { label: 'Abrir NextApps', click: show },
+      { label: 'Procurar atualizações', click: check },
+      { type: 'separator' },
+      { label: 'Sair', click: () => app.quit() },
+    ]));
+    tray.on('click', show);
+    check();
+    setInterval(check, CHECK_EVERY);
+  });
+}

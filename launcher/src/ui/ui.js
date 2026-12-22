@@ -1,0 +1,259 @@
+const api = window.nextapps;
+const root = document.getElementById('root');
+const details = document.getElementById('details');
+const toast = document.getElementById('toast');
+const progress = new Map();
+let view = { loggedIn: false };
+let search = '';
+let detailsId = null;
+let toastTimer;
+let filter = 'all';
+const prefs = { layout: 'grid', sort: 'name', ...JSON.parse(localStorage.getItem('prefs') ?? '{}') };
+function setPref(key, value) {
+  prefs[key] = value;
+  localStorage.setItem('prefs', JSON.stringify(prefs));
+  render();
+}
+
+// Cria elementos sempre com texto puro: nada do servidor vira HTML.
+function h(tag, props = {}, ...children) {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(props)) {
+    if (k.startsWith('on')) el.addEventListener(k.slice(2), v);
+    else if (k === 'class') el.className = v;
+    else el[k] = v;
+  }
+  el.append(...children.flat(Infinity).filter((c) => c !== null && c !== undefined && c !== false));
+  return el;
+}
+const size = (n) => (n >= 1e6 ? `${(n / 1048576).toFixed(1).replace('.', ',')} MB` : `${Math.max(1, Math.round(n / 1024))} KB`);
+
+function notify(message) {
+  toast.textContent = message;
+  toast.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { toast.hidden = true; }, 6000);
+}
+async function call(action, ...args) {
+  const { error, view: next } = await api.call(action, ...args);
+  if (['install', 'rollback', 'uninstall'].includes(action)) progress.delete(args[0]);
+  setView(next);
+  if (error && action !== 'login') notify(error);
+  return error;
+}
+function setView(next) {
+  view = next;
+  render();
+}
+
+function login() {
+  const error = h('p', { class: 'error', role: 'alert' });
+  const field = (label, props) => h('label', {}, label, h('input', { required: true, ...props }));
+  const button = h('button', { class: 'primary' }, 'Entrar');
+  const form = h('form', {
+    onsubmit: async (e) => {
+      e.preventDefault();
+      button.disabled = true;
+      error.textContent = '';
+      const data = Object.fromEntries(new FormData(form));
+      const { error: message, view: next } = await api.call('login', data);
+      if (next.loggedIn) return setView(next);
+      button.disabled = false;
+      error.textContent = message ?? '';
+    },
+  },
+  h('div', {}, h('h1', {}, 'NextApps'), h('p', { class: 'muted' }, 'Entre para ver os apps da sua organização.')),
+  field('Servidor', { name: 'server', value: view.server ?? '', placeholder: '192.168.0.10:4600' }),
+  field('Usuário', { name: 'username', value: view.username ?? '', autocomplete: 'username' }),
+  field('Senha', { name: 'password', type: 'password', autocomplete: 'current-password' }),
+  button, error);
+  return h('div', { class: 'login' }, form);
+}
+
+// Desenhos sólidos simples, no mesmo estilo dos logos.
+const GLYPHS = {
+  grid: 'M2 2h6v6H2zM10 2h6v6h-6zM2 10h6v6H2zM10 10h6v6h-6z',
+  table: 'M2 3h14v3H2zM2 8h14v3H2zM2 13h14v3H2z',
+  refresh: 'M9 2a7 7 0 1 0 7 8h-2.3A4.8 4.8 0 1 1 12.4 5.6L10 8h6.5V1.5L14 4a7 7 0 0 0-5-2z',
+};
+function glyph(name) {
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  svg.setAttribute('viewBox', '0 0 18 18');
+  const p = document.createElementNS(svg.namespaceURI, 'path');
+  p.setAttribute('d', GLYPHS[name]);
+  svg.append(p);
+  return svg;
+}
+const iconButton = (name, label, onclick, props = {}) => h('button', { class: 'icon', ariaLabel: label, title: label, onclick, ...props }, glyph(name));
+
+function mainAction(app) {
+  if (app.busy) {
+    const p = progress.get(app.id);
+    const label = p?.stage === 'install' ? 'Instalando…' : p ? `Baixando ${p.percent}%` : 'Aguarde…';
+    return h('div', { id: `busy-${app.id}`, class: 'busy' }, label, h('progress', { max: 100, value: p?.percent ?? 0 }));
+  }
+  if (app.url) return h('button', { class: 'main', onclick: () => call('open', app.id) }, 'Abrir');
+  if (!app.installed) return h('button', { class: 'main primary', onclick: () => call('install', app.id) }, 'Instalar');
+  return [
+    app.update && h('button', { class: 'main primary', onclick: () => call('install', app.id, app.update) }, 'Atualizar'),
+    h('button', { class: 'main', onclick: () => call('open', app.id) }, 'Abrir'),
+  ];
+}
+const actionsOf = (app) => h('div', { class: 'actions' }, mainAction(app),
+  !app.url && h('button', { class: 'more', ariaLabel: `Mais opções de ${app.name}`, title: 'Mais opções', onclick: () => openDetails(app.id) }, '···'));
+
+const tile = (app) => (app.icon ? h('img', { class: 'tile', src: app.icon, alt: '' }) : h('div', { class: 'tile', ariaHidden: 'true' }, app.name.slice(0, 1).toUpperCase()));
+
+// O Windows só aceita .ico em atalhos: o logo vira um PNG de 256px aqui e o processo principal o embala.
+async function iconPng(app) {
+  if (!app.icon) return null;
+  const img = new Image();
+  img.src = app.icon;
+  await img.decode();
+  const canvas = h('canvas', { width: 256, height: 256 });
+  const scale = Math.min(256 / img.width, 256 / img.height);
+  const [w, t] = [img.width * scale, img.height * scale];
+  canvas.getContext('2d').drawImage(img, (256 - w) / 2, (256 - t) / 2, w, t);
+  return canvas.toDataURL('image/png').split(',')[1];
+}
+async function createShortcut(app) {
+  const png = await iconPng(app).catch(() => null);
+  if (!(await call('shortcut', app.id, png))) notify('Atalho criado na área de trabalho.');
+}
+
+const head = (app) => h('div', { class: 'head' }, tile(app), h('div', {}, h('strong', {}, app.name), h('span', {}, app.category)));
+const date = (t) => new Date(t).toLocaleDateString('pt-BR');
+const about = (app) => (app.unlisted ? 'Não está mais no catálogo da organização.' : app.description);
+const status = (app) => (app.url ? 'Web' : app.update ? h('span', { class: 'new' }, `Atualização ${app.update}`) : app.installed ? 'Instalado' : 'Disponível');
+
+function card(app) {
+  const latest = app.releases[0];
+  return h('article', { class: 'card' },
+    h('div', { class: 'strip' }, h('span', {}, app.installed ?? latest?.version ?? 'Online'), status(app)),
+    head(app),
+    h('div', { class: 'about' }, h('p', {}, about(app)), latest && h('p', { class: 'date' }, `Publicado em ${date(latest.createdAt)} · ${size(latest.size)}`)),
+    actionsOf(app));
+}
+function appTable(apps) {
+  const small = { class: 'hide-small' };
+  return h('table', {},
+    h('thead', {}, h('tr', {}, h('th', {}, 'App'), h('th', {}, 'Situação'), h('th', small, 'Instalada'), h('th', small, 'Mais nova'), h('th', small, 'Publicada'), h('th', {}, ''))),
+    h('tbody', {}, apps.map((a) => h('tr', {},
+      h('td', {}, head(a)), h('td', {}, status(a)), h('td', small, a.installed ?? '–'), h('td', small, a.releases[0]?.version ?? '–'),
+      h('td', small, a.releases[0] ? date(a.releases[0].createdAt) : '–'), h('td', {}, actionsOf(a))))));
+}
+
+const FILTERS = {
+  all: ['Todos', () => true],
+  installed: ['Instalados', (a) => a.installed],
+  updates: ['Atualizações', (a) => a.update],
+  available: ['Não instalados', (a) => !a.installed && !a.url],
+};
+function appList() {
+  const term = search.trim().toLowerCase();
+  const byName = (a, b) => a.name.localeCompare(b.name, 'pt-BR');
+  const sorts = {
+    name: byName,
+    category: (a, b) => a.category.localeCompare(b.category, 'pt-BR') || byName(a, b),
+    recent: (a, b) => (b.releases[0]?.createdAt ?? 0) - (a.releases[0]?.createdAt ?? 0) || byName(a, b),
+  };
+  const apps = view.apps.filter(FILTERS[filter][1])
+    .filter((a) => `${a.name} ${a.description} ${a.category}`.toLowerCase().includes(term))
+    .sort(sorts[prefs.sort] ?? byName);
+  if (!apps.length) {
+    return h('p', { class: 'empty muted' }, term ? 'Nenhum app encontrado com essa busca.'
+      : filter === 'updates' ? 'Tudo atualizado.'
+        : view.apps.length ? 'Nenhum app aqui.'
+          : view.offline ? 'Sem conexão e nenhum app instalado ainda.' : 'Ainda não há apps publicados para você nesta organização.');
+  }
+  return prefs.layout === 'table' ? appTable(apps) : h('div', { class: 'grid' }, apps.map(card));
+}
+
+function bar() {
+  return h('header', { class: 'bar' }, h('h1', {}, 'NextApps'),
+    view.loggedIn && [
+      h('select', { ariaLabel: 'Organização', onchange: (e) => call('selectOrg', e.target.value) },
+        view.orgs.map((o) => h('option', { value: o.slug, selected: o.id === view.org?.id }, o.name))),
+      h('span', { class: 'who' }, view.name),
+      h('button', { onclick: () => call('logout') }, 'Sair'),
+    ]);
+}
+function checkedText() {
+  if (view.offline) return 'Sem conexão com o servidor';
+  if (!view.checkedAt) return 'Verificando…';
+  const min = Math.floor((Date.now() - view.checkedAt) / 60000);
+  return min < 1 ? 'Verificado agora' : `Verificado há ${min} min`;
+}
+
+function shell() {
+  const list = h('main', {}, appList());
+  const updates = view.apps.filter((a) => a.update && !a.busy);
+  const toggle = (id, label) => iconButton(id, label, () => setPref('layout', id), { ariaPressed: String(prefs.layout === id) });
+  return h('div', { class: 'shell' },
+    h('div', { class: 'tools' },
+      h('div', { class: 'segment' }, Object.entries(FILTERS).map(([id, [label, test]]) => h('button', {
+        ariaPressed: String(filter === id), onclick: () => { filter = id; render(); },
+      }, label, h('span', {}, view.apps.filter(test).length)))),
+      h('div', { class: 'right' },
+        updates.length > 1 && h('button', { class: 'primary', onclick: () => updates.forEach((a) => call('install', a.id, a.update)) }, `Atualizar todos (${updates.length})`),
+        h('input', { type: 'search', id: 'search', placeholder: 'Buscar app', ariaLabel: 'Buscar app', value: search,
+          oninput: (e) => { search = e.target.value; list.replaceChildren(appList()); } }),
+        h('select', { ariaLabel: 'Ordenar', onchange: (e) => setPref('sort', e.target.value) },
+          [['name', 'Nome'], ['category', 'Categoria'], ['recent', 'Mais recentes']].map(([v, t]) => h('option', { value: v, selected: v === prefs.sort }, t))),
+        h('div', { class: 'segment' }, toggle('grid', 'Ver em grade'), toggle('table', 'Ver em tabela')),
+        iconButton('refresh', 'Procurar atualizações', () => call('refresh')))),
+    view.offline && h('p', { class: 'notice' }, 'Sem conexão com o servidor. Os apps instalados continuam funcionando.'),
+    list,
+    h('footer', { class: 'status' }, h('span', { id: 'checked' }, checkedText()), h('span', {}, view.server.replace(/^https?:\/\//, ''))));
+}
+
+function openDetails(id) {
+  detailsId = id;
+  renderDetails();
+  if (!details.open) details.showModal();
+}
+function renderDetails() {
+  const app = view.loggedIn && view.apps.find((a) => a.id === detailsId);
+  if (!app) return details.close();
+  details.replaceChildren(
+    h('div', { class: 'head' }, tile(app), h('h2', {}, app.name)), h('p', { class: 'muted' }, about(app)),
+    h('p', {}, app.installed ? `Versão instalada: ${app.installed}` : 'Não instalado neste computador.'),
+    h('div', { class: 'row' },
+      app.installed && h('button', { disabled: app.busy, onclick: () => createShortcut(app) }, 'Criar atalho'),
+      app.previous && h('button', { disabled: app.busy, onclick: () => call('rollback', app.id) }, `Voltar para ${app.previous}`),
+      app.installed && h('button', { class: 'danger', disabled: app.busy, onclick: () => call('uninstall', app.id) }, 'Desinstalar'),
+      h('button', { onclick: () => details.close() }, 'Fechar')),
+    ...app.releases.map((r) => h('div', { class: 'release' },
+      h('div', {}, h('strong', {}, r.version), r.channel === 'beta' ? ' (beta)' : '', h('span', { class: 'muted' }, ` · ${date(r.createdAt)} · ${size(r.size)}`)),
+      r.version === app.installed ? h('span', { class: 'muted' }, 'Instalada')
+        : h('button', { disabled: app.busy, onclick: () => call('install', app.id, r.version) }, 'Instalar'),
+      r.notes && h('p', { class: 'muted' }, r.notes))));
+}
+
+function render() {
+  const typing = document.activeElement?.id === 'search';
+  const scroll = root.querySelector('main')?.scrollTop ?? 0;
+  if (!view.loggedIn && root.querySelector('.login')) return;
+  root.replaceChildren(bar(), view.loggedIn ? shell() : login());
+  if (view.loggedIn) root.querySelector('main').scrollTop = scroll;
+  if (typing) {
+    const el = document.getElementById('search');
+    el?.focus();
+    el?.setSelectionRange(search.length, search.length);
+  }
+  if (details.open) renderDetails();
+}
+
+details.addEventListener('close', () => { detailsId = null; });
+api.onView(setView);
+setInterval(() => { const el = document.getElementById('checked'); if (el) el.textContent = checkedText(); }, 30_000);
+api.onProgress((p) => {
+  progress.set(p.appId, p);
+  const app = view.loggedIn && view.apps.find((a) => a.id === p.appId);
+  if (!app) return;
+  app.busy = true;
+  const el = document.getElementById(`busy-${p.appId}`);
+  if (el) el.replaceWith(mainAction(app));
+  else render();
+});
+call('view');
