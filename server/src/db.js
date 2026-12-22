@@ -1,9 +1,7 @@
-import { DatabaseSync } from 'node:sqlite';
 import { randomUUID } from 'node:crypto';
 
+// Datas ficam em milissegundos (BIGINT). Só cria o que falta: pode rodar a cada publicação.
 const SCHEMA = `
-PRAGMA journal_mode = WAL;
-PRAGMA foreign_keys = ON;
 CREATE TABLE IF NOT EXISTS orgs (
   id TEXT PRIMARY KEY, slug TEXT NOT NULL UNIQUE, name TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS users (
@@ -11,7 +9,9 @@ CREATE TABLE IF NOT EXISTS users (
   password TEXT NOT NULL, is_owner INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS sessions (
   token_hash TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-  expires_at INTEGER NOT NULL);
+  expires_at BIGINT NOT NULL);
+CREATE TABLE IF NOT EXISTS login_attempts (
+  key TEXT PRIMARY KEY, n INTEGER NOT NULL, until BIGINT NOT NULL);
 CREATE TABLE IF NOT EXISTS memberships (
   org_id TEXT NOT NULL REFERENCES orgs(id) ON DELETE CASCADE,
   user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -28,6 +28,8 @@ CREATE TABLE IF NOT EXISTS apps (
   name TEXT NOT NULL, description TEXT NOT NULL DEFAULT '', category TEXT NOT NULL DEFAULT '',
   url TEXT NOT NULL DEFAULT '', policy TEXT NOT NULL DEFAULT 'ask' CHECK (policy IN ('ask','auto')),
   icon TEXT NOT NULL DEFAULT '',
+  repo TEXT NOT NULL DEFAULT '', asset TEXT NOT NULL DEFAULT '', entry TEXT NOT NULL DEFAULT '',
+  etag TEXT NOT NULL DEFAULT '', synced_at BIGINT NOT NULL DEFAULT 0, sync_error TEXT NOT NULL DEFAULT '',
   UNIQUE (org_id, name));
 CREATE TABLE IF NOT EXISTS app_groups (
   app_id TEXT NOT NULL REFERENCES apps(id) ON DELETE CASCADE,
@@ -36,38 +38,59 @@ CREATE TABLE IF NOT EXISTS releases (
   id TEXT PRIMARY KEY, app_id TEXT NOT NULL REFERENCES apps(id) ON DELETE CASCADE,
   version TEXT NOT NULL, channel TEXT NOT NULL CHECK (channel IN ('stable','beta')),
   notes TEXT NOT NULL DEFAULT '', file_name TEXT NOT NULL, entry TEXT NOT NULL,
-  sha256 TEXT NOT NULL, size INTEGER NOT NULL, active INTEGER NOT NULL DEFAULT 1,
-  created_at INTEGER NOT NULL, UNIQUE (app_id, version));
+  sha256 TEXT NOT NULL, size BIGINT NOT NULL, asset_id BIGINT NOT NULL,
+  active INTEGER NOT NULL DEFAULT 1, created_at BIGINT NOT NULL, UNIQUE (app_id, version));
 CREATE TABLE IF NOT EXISTS machines (
   org_id TEXT NOT NULL REFERENCES orgs(id) ON DELETE CASCADE, machine_id TEXT NOT NULL,
   hostname TEXT NOT NULL, username TEXT NOT NULL, installs TEXT NOT NULL,
-  seen_at INTEGER NOT NULL, PRIMARY KEY (org_id, machine_id));
+  seen_at BIGINT NOT NULL, PRIMARY KEY (org_id, machine_id));
 `;
 
-export function openDb(file) {
-  const raw = new DatabaseSync(file);
-  raw.exec(SCHEMA);
-  const cache = new Map();
-  const prep = (sql) => {
-    if (!cache.has(sql)) cache.set(sql, raw.prepare(sql));
-    return cache.get(sql);
+// Os comandos usam "?" e viram $1, $2... aqui.
+function commands(query) {
+  const all = async (sql, ...params) => {
+    let n = 0;
+    return (await query(sql.replace(/\?/g, () => `$${++n}`), params)).rows;
   };
+  return { all, get: async (...a) => (await all(...a))[0], run: async (...a) => { await all(...a); } };
+}
+
+// Com "url", usa o Postgres (Neon). Sem ela, um Postgres embutido na pasta "dir" ou, sem pasta, na memória.
+export async function openDb({ url, dir } = {}) {
+  if (url) {
+    const { default: pg } = await import('pg');
+    pg.types.setTypeParser(20, Number); // BIGINT chega como texto
+    const pool = new pg.Pool({ connectionString: url, max: 3, idleTimeoutMillis: 5000 });
+    pool.on('error', (e) => console.error('Conexão com o banco perdida:', e.message));
+    return {
+      ...commands((sql, params) => pool.query(sql, params)),
+      id: randomUUID,
+      migrate: () => pool.query(SCHEMA),
+      close: () => pool.end(),
+      async tx(fn) {
+        const client = await pool.connect();
+        let broken;
+        try {
+          await client.query('BEGIN');
+          const out = await fn(commands((sql, params) => client.query(sql, params)));
+          await client.query('COMMIT');
+          return out;
+        } catch (e) {
+          await client.query('ROLLBACK').catch((err) => { broken = err; });
+          throw e;
+        } finally {
+          client.release(broken);
+        }
+      },
+    };
+  }
+  const { PGlite } = await import('@electric-sql/pglite');
+  const lite = await PGlite.create(dir);
   return {
-    get: (sql, ...p) => prep(sql).get(...p),
-    all: (sql, ...p) => prep(sql).all(...p),
-    run: (sql, ...p) => prep(sql).run(...p),
-    tx(fn) {
-      raw.exec('BEGIN IMMEDIATE');
-      try {
-        const out = fn();
-        raw.exec('COMMIT');
-        return out;
-      } catch (e) {
-        raw.exec('ROLLBACK');
-        throw e;
-      }
-    },
-    close: () => raw.close(),
+    ...commands((sql, params) => lite.query(sql, params)),
     id: randomUUID,
+    migrate: () => lite.exec(SCHEMA),
+    close: () => lite.close(),
+    tx: (fn) => lite.transaction((t) => fn(commands((sql, params) => t.query(sql, params)))),
   };
 }

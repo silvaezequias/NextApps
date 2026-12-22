@@ -8,22 +8,29 @@
 
 Precisa do [Node.js](https://nodejs.org) 24 ou mais novo.
 
-### 1. Servidor e painel
+### 1. Servidor e painel no seu computador
 
 ```powershell
 cd server
+npm install
 npm start
 ```
 
-Abra http://localhost:4600. No primeiro acesso, o painel pede o código que aparece na janela do servidor e cria a conta do dono, a organização **Magistral Prime Fórmulas** e os apps listados abaixo, ainda sem versão publicada.
+Abra http://localhost:4600. Sem `DATABASE_URL`, o servidor usa um banco embutido em `server/data`. No primeiro acesso, o painel pede o código que aparece na janela do servidor e cria a conta do dono, a organização **Magistral Prime Fórmulas** e os apps listados abaixo, ainda sem versão.
 
-| Variável | Padrão | Para que serve |
-|---|---|---|
-| `HOST` | `127.0.0.1` | Use `0.0.0.0` para as outras máquinas da rede acessarem. |
-| `PORT` | `4600` | Porta do servidor. |
-| `DATA_DIR` | `server/data` | Banco de dados e arquivos dos apps. **Faça backup desta pasta.** |
+### Publicar na Vercel
 
-O servidor fala HTTP. Dentro da rede local isso funciona, mas as senhas e os programas trafegam sem criptografia. Para acesso pela internet, coloque-o atrás de HTTPS: o launcher recusa HTTP fora da rede local.
+1. Crie um banco no [Neon](https://neon.tech), de preferência em São Paulo, e copie o endereço com *connection pooling*.
+2. No GitHub, crie uma chave *fine-grained* só com **Contents: Read-only** e só nos repositórios dos apps.
+3. Na Vercel, importe este repositório com **Root Directory** = `server` e preencha as variáveis:
+
+| Variável | Para que serve |
+|---|---|
+| `DATABASE_URL` | Endereço do banco no Neon. As tabelas são criadas a cada publicação. |
+| `GITHUB_TOKEN` | Chave que lê as releases. Fica só no servidor, nunca no launcher. |
+| `SETUP_CODE` | Código inventado por você, pedido uma única vez para criar a conta do dono. |
+
+A chave do GitHub vence na data escolhida ao criá-la. Quando isso acontecer, o painel mostra o aviso em cada app, e as versões já lidas continuam no catálogo, mas os downloads param até trocar a chave.
 
 ### 2. Launcher
 
@@ -37,12 +44,21 @@ npm start
 
 ### Publicar um app
 
-No painel, abra **Apps → Versões** e envie:
+1. No painel, abra **Apps → Editar** e informe o **repositório** (`dono/nome`). Só o dono do NextApps pode fazer isso.
+2. No GitHub, crie uma **release** com tag no formato `v1.0.0` e anexe:
+   - um `.exe` que abre sem instalar (portátil); ou
+   - um `.zip` com a pasta do app, informando no painel qual arquivo abre o programa.
+3. Marque como **pre-release** para enviar só a quem recebe beta.
 
-- um `.exe` que abre sem instalar (portátil); ou
-- um `.zip` com a pasta do app, informando qual arquivo abre o programa.
+Commit sozinho não vira versão: o que conta é a release. Sistemas web não têm versão: preencha o **Link**.
 
-Sistemas web não têm versão: preencha o **Link** em **Editar**. Lá também dá para trocar o logo do app.
+### Consultas e cache
+
+- O launcher consulta o servidor **no máximo 3 vezes por dia** (a cada 8 horas). Abrir o app de novo usa o catálogo guardado no computador.
+- O servidor lê o GitHub **no máximo 3 vezes por dia por app** e guarda as versões no banco.
+- **Verificar atualizações agora**, no launcher, ou **Verificar no GitHub**, no painel, consulta na hora. O GitHub é lido no máximo uma vez por minuto.
+- Sem apertar o botão, uma versão nova pode levar até 16 horas para aparecer: 8 do servidor mais 8 do launcher.
+- O instalador vai do GitHub direto para a máquina, com o hash conferido, sem passar pela Vercel.
 
 Cada versão fica em uma pasta própria, e uma atualização troca de pasta. Por isso o app deve gravar seus dados em `%APPDATA%`, e não ao lado do `.exe`.
 
@@ -52,7 +68,7 @@ Cada versão fica em uma pasta própria, e uma atualização troca de pasta. Por
 
 ### Estrutura
 
-- `server/`: API, banco SQLite e painel de administração, sem dependências externas.
+- `server/`: API em uma única função da Vercel, banco Postgres e painel de administração.
 - `launcher/`: app Electron. As regras de instalação ficam em `src/core.js`, separadas da interface.
 - `design/`: identidade visual em preto e branco, com fonte, estilos e os logos dos apps. Veja [design/README.md](design/README.md).
 
@@ -147,7 +163,8 @@ Levantamento dos projetos já desenvolvidos ou em andamento para a empresa. Algu
 - [x] Inventário de máquinas e canal beta.
 - [x] Identidade visual e logo de cada app.
 - [ ] Aplicar a identidade visual nos apps da empresa.
-- [ ] Escolher a máquina do servidor e publicar os primeiros apps.
+- [x] Ler as versões do GitHub Releases, com cache e poucas consultas.
+- [ ] Publicar na Vercel e ligar os primeiros apps às releases.
 - [ ] Atualização automática do próprio launcher.
 - [ ] Iniciar o launcher junto com o Windows.
 - [ ] Suporte a apps com instalador tradicional (`.msi` e setup) e a extensões de navegador.

@@ -21,26 +21,22 @@ export async function verifyPassword(password, stored) {
 
 export const hashToken = (token) => createHash('sha256').update(token).digest('hex');
 
-export function createSession(db, userId) {
+export async function createSession(db, userId) {
   const token = randomBytes(32).toString('base64url');
-  db.run('DELETE FROM sessions WHERE expires_at < ?', Date.now());
-  db.run('INSERT INTO sessions VALUES (?,?,?)', hashToken(token), userId, Date.now() + SESSION_MS);
+  const now = Date.now();
+  await db.run('DELETE FROM sessions WHERE expires_at < ?', now);
+  await db.run('DELETE FROM login_attempts WHERE until < ?', now);
+  await db.run('INSERT INTO sessions VALUES (?,?,?)', hashToken(token), userId, now + SESSION_MS);
   return token;
 }
 
 // Bloqueia por 1 minuto depois de 5 senhas erradas para o mesmo usuário e IP.
-export function loginLimiter({ max = 5, windowMs = 60_000 } = {}) {
-  const hits = new Map();
+// Fica no banco porque na Vercel cada requisição pode cair em um processo diferente.
+export function loginLimiter(db, { max = 5, windowMs = 60_000 } = {}) {
   return {
-    blocked(key) {
-      const h = hits.get(key);
-      if (h && h.until < Date.now()) hits.delete(key);
-      return (hits.get(key)?.n ?? 0) >= max;
-    },
-    fail(key) {
-      if (hits.size > 10_000) hits.clear();
-      hits.set(key, { n: (hits.get(key)?.n ?? 0) + 1, until: Date.now() + windowMs });
-    },
-    reset: (key) => hits.delete(key),
+    blocked: async (key) => Boolean(await db.get('SELECT 1 AS x FROM login_attempts WHERE key=? AND until>=? AND n>=?', key, Date.now(), max)),
+    fail: (key) => db.run(`INSERT INTO login_attempts AS l VALUES (?,1,?) ON CONFLICT (key) DO UPDATE SET
+      n=CASE WHEN l.until < ? THEN 1 ELSE l.n + 1 END, until=excluded.until`, key, Date.now() + windowMs, Date.now()),
+    reset: (key) => db.run('DELETE FROM login_attempts WHERE key=?', key),
   };
 }

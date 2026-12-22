@@ -3,7 +3,10 @@ import assert from 'node:assert/strict';
 import { compareVersions } from '../src/version.js';
 import { exe, ORG, startServer } from './helpers.js';
 
-const catalog = (s, token) => s.call(token, 'GET', `/api/orgs/${ORG}/catalog`);
+const catalog = async (s, token) => {
+  const { status, data } = await s.check(token);
+  return { status, data: data.catalog };
+};
 const names = async (s, token) => (await catalog(s, token)).data.apps.map((a) => a.name);
 
 test('compara versões por número, não por texto', () => {
@@ -29,7 +32,7 @@ test('exige sessão e bloqueia tentativas repetidas de senha', async (t) => {
 test('cada pessoa só vê e baixa os apps do seu grupo', async (t) => {
   const s = await startServer(t);
   const [help, recibos] = [await s.appId('Prime Help'), await s.appId('Gerador de recibos')];
-  const rel = (await s.publish(help, '1.0.0', exe('help'))).data;
+  const rel = await s.publish(help, '1.0.0', exe('help'));
   await s.publish(recibos, '1.0.0', exe('recibos'));
   const ti = (await s.overview()).groups.find((g) => g.name === 'TI').id;
   await s.admin('POST', '/members', { username: 'ana', name: 'Ana', password: 'senha-ana', groupIds: [ti] });
@@ -38,7 +41,8 @@ test('cada pessoa só vê e baixa os apps do seu grupo', async (t) => {
   assert.deepEqual(await names(s, ana), ['Gerador de recibos', 'Prime Help']);
   assert.deepEqual(await names(s, bia), ['Gerador de recibos']);
   const file = `/api/orgs/${ORG}/releases/${rel.id}/file`;
-  assert.deepEqual((await s.call(ana, 'GET', file)).data, exe('help'));
+  const { url } = (await s.call(ana, 'GET', file)).data;
+  assert.deepEqual(Buffer.from(await (await fetch(url)).arrayBuffer()), exe('help'));
   assert.equal((await s.call(bia, 'GET', file)).status, 404);
   // Excluir o grupo abriria o app para todos.
   assert.equal((await s.admin('DELETE', `/groups/${ti}`)).status, 409);
@@ -68,14 +72,14 @@ test('trocar a senha ou remover a pessoa corta o acesso na hora', async (t) => {
   assert.equal((await catalog(s, old)).status, 401);
   const token = await s.login('bia', 'senha-nova');
   await s.admin('DELETE', `/members/${id}`);
-  assert.equal((await catalog(s, token)).status, 404);
+  assert.equal((await catalog(s, token)).data, null, 'sem organização, sem catálogo');
 });
 
 test('beta só aparece para quem testa, e versão retirada some', async (t) => {
   const s = await startServer(t);
   const app = await s.appId('Gerador de recibos');
   await s.publish(app, '1.0.0', exe('1'));
-  const beta = (await s.publish(app, '1.1.0', exe('2'), { channel: 'beta' })).data;
+  const beta = await s.publish(app, '1.1.0', exe('2'), { prerelease: true });
   const { id } = (await s.admin('POST', '/members', { username: 'bia', name: 'Bia', password: 'senha-bia' })).data;
   const bia = await s.login('bia', 'senha-bia');
   const versions = async () => (await catalog(s, bia)).data.apps[0].releases.map((r) => r.version);
@@ -86,17 +90,77 @@ test('beta só aparece para quem testa, e versão retirada some', async (t) => {
   assert.deepEqual(await versions(), ['1.0.0']);
 });
 
-test('recusa envios inválidos', async (t) => {
+test('lê o GitHub no máximo 3 vezes por dia, fora o botão de verificar', async (t) => {
   const s = await startServer(t);
   const app = await s.appId('Gerador de recibos');
-  const status = async (...a) => (await s.publish(app, ...a)).status;
-  assert.equal(await status('1.0', exe('x')), 400);
-  assert.equal(await status('1.0.0', Buffer.from('texto')), 400);
-  assert.equal(await status('1.0.0', exe('x'), { fileName: '../x.exe' }), 400);
-  assert.equal(await status('1.0.0', Buffer.from('PKx'), { fileName: 'x.zip', entry: '../../x.exe' }), 400);
-  assert.equal(await status('1.0.0', exe('x')), 200);
-  assert.equal(await status('1.0.0', exe('y')), 409);
-  assert.equal((await s.admin('PATCH', `/apps/${app}`, { url: 'file:///c:/x' })).status, 400);
+  s.gh.release('acme/app', 'v1.0.0', { 'app.exe': exe('1') });
+  await s.admin('PATCH', `/apps/${app}`, { repo: 'https://github.com/acme/app' });
+  assert.equal(s.gh.reads, 1, 'lê na hora em que o repositório é ligado');
+  const versions = async (force) => (await s.check(s.owner, { force })).data.catalog.apps[0].releases.map((r) => r.version);
+
+  s.gh.release('acme/app', 'v1.1.0', { 'app.exe': exe('2') });
+  for (let i = 0; i < 10; i++) assert.deepEqual(await versions(), ['1.0.0'], 'usa o cache');
+  assert.equal(s.gh.reads, 1);
+  s.wait(61_000);
+  assert.deepEqual(await versions(true), ['1.1.0', '1.0.0'], 'o botão lê na hora');
+  await Promise.all(Array.from({ length: 10 }, () => versions(true)));
+  assert.equal(s.gh.reads, 2, 'cliques seguidos não repetem a leitura');
+
+  for (let i = 0; i < 24; i++) { s.wait(3600_000); await versions(); }
+  assert.equal(s.gh.reads, 5, '3 leituras em 24 horas com alguém consultando toda hora');
+  assert.equal(s.gh.notModified, 3, 'sem novidade, o GitHub só confirma');
+});
+
+test('se o GitHub cair, as versões guardadas continuam valendo', async (t) => {
+  const s = await startServer(t);
+  const app = await s.appId('Gerador de recibos');
+  await s.publish(app, '1.0.0', exe('1'));
+  s.gh.down = true;
+  s.wait(s.SYNC_EVERY);
+  assert.equal((await catalog(s, s.owner)).data.apps[0].releases[0].version, '1.0.0');
+  assert.match((await s.overview()).apps.find((a) => a.id === app).syncError, /erro 500/);
+  s.gh.down = false;
+  s.wait(31 * 60_000);
+  await catalog(s, s.owner);
+  assert.equal((await s.overview()).apps.find((a) => a.id === app).syncError, '');
+});
+
+test('escolhe o arquivo certo, explica o que ficou de fora e acompanha exclusões', async (t) => {
+  const s = await startServer(t);
+  const app = await s.appId('Prime Help');
+  const get = async () => (await s.overview()).apps.find((a) => a.id === app);
+  s.gh.release('acme/app', 'teste', { 'app.exe': exe('0') });
+  s.gh.release('acme/app', 'v1.0.0', { 'Servidor.exe': exe('s'), 'Cliente.exe': exe('c') });
+  s.gh.release('acme/app', 'v1.1.0', { 'leia.txt': exe('x') });
+  s.gh.release('acme/app', 'v1.2.0', { 'Cliente.zip': exe('z') });
+  s.gh.release('acme/app', 'v9.0.0', { 'Cliente.exe': exe('r') }, { draft: true });
+  const { syncError } = (await s.admin('PATCH', `/apps/${app}`, { repo: 'acme/app', asset: 'cliente' })).data;
+  for (const part of [/teste: a tag/, /v1\.1\.0: sem/, /v1\.2\.0: informe/]) assert.match(syncError, part);
+  assert.deepEqual((await get()).releases.map((r) => [r.version, r.fileName]), [['1.0.0', 'Cliente.exe']]);
+  await s.admin('PATCH', `/apps/${app}`, { entry: 'App/app.exe' });
+  assert.equal((await get()).releases[0].entry, 'App/app.exe');
+  // Release apagada no GitHub sai do catálogo.
+  s.gh.repos['acme/app'] = s.gh.repos['acme/app'].filter((r) => r.tag_name !== 'v1.2.0');
+  s.wait(61_000);
+  await s.admin('POST', '/sync');
+  assert.deepEqual((await get()).releases.map((r) => r.version), ['1.0.0']);
+});
+
+test('recusa dados inválidos, e só o dono liga repositórios', async (t) => {
+  const s = await startServer(t);
+  const app = await s.appId('Gerador de recibos');
+  const status = async (body) => (await s.admin('PATCH', `/apps/${app}`, body)).status;
+  assert.equal(await status({ repo: 'sem-barra' }), 400);
+  assert.equal(await status({ repo: '../user' }), 400);
+  assert.equal(await status({ entry: '../../x.exe' }), 400);
+  assert.equal(await status({ url: 'file:///c:/x' }), 400);
+  assert.equal(await status({ url: 'https://a.com', repo: 'acme/app' }), 400);
+  assert.match((await s.admin('PATCH', `/apps/${app}`, { repo: 'acme/nao-existe' })).data.syncError, /Não encontrado/);
+  await s.admin('POST', '/members', { username: 'adm', name: 'Adm', password: 'senha-adm', role: 'admin' });
+  const adm = await s.login('adm', 'senha-adm');
+  const as = (body) => s.call(adm, 'PATCH', `/api/admin/orgs/${ORG}/apps/${app}`, body);
+  assert.equal((await as({ repo: 'acme/segredo' })).status, 403);
+  assert.equal((await as({ description: 'Nova' })).status, 200);
 });
 
 test('todo app inicial tem logo, e só imagens são aceitas', async (t) => {

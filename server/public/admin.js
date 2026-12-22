@@ -112,7 +112,7 @@ async function start() {
   };
   root.replaceChildren(h('div', { class: 'login' }, needsSetup
     ? formOf('Configurar', enter('/api/setup'), h('h1', {}, 'Configurar o NextApps'),
-      h('p', { class: 'muted' }, 'Crie a conta do dono. O código aparece na janela do servidor.'),
+      h('p', { class: 'muted' }, 'Crie a conta do dono. O código é o que você definiu em SETUP_CODE.'),
       field('Código', { name: 'code', autocomplete: 'off' }), field('Seu nome', { name: 'name' }), credentials)
     : formOf('Entrar', enter('/api/login'), h('h1', {}, 'Painel do NextApps'), credentials)));
 }
@@ -155,17 +155,20 @@ function appStatus(a) {
   const live = a.releases.find((r) => r.active && r.channel === 'stable');
   if (live) return h('span', { class: 'ok' }, live.version);
   if (a.releases.some((r) => r.active)) return h('span', { class: 'off' }, 'Só beta');
-  return h('span', { class: 'muted' }, 'Sem versão publicada');
+  return h('span', { class: 'muted' }, a.repo ? 'Nenhuma release no GitHub' : 'Sem repositório');
 }
 
 const tile = (app) => (app.icon ? h('img', { class: 'tile', src: app.icon, alt: '' }) : h('div', { class: 'tile', ariaHidden: 'true' }, app.name.slice(0, 1).toUpperCase()));
 
 const screens = {
   apps: () => [
-    h('header', {}, h('h2', {}, 'Apps'), h('button', { class: 'primary', onclick: () => editApp() }, 'Novo app')),
+    h('header', {}, h('h2', {}, 'Apps'),
+      h('button', { onclick: (e) => { e.currentTarget.disabled = true; act(() => api('POST', org('/sync')), 'GitHub verificado.'); } }, 'Verificar no GitHub'),
+      h('button', { class: 'primary', onclick: () => editApp() }, 'Novo app')),
     table(['App', 'Categoria', 'Quem vê', 'Versão', ''], data.apps.map((a) => [
-      h('div', { class: 'app-name' }, tile(a), h('div', {}, h('strong', {}, a.name), h('div', { class: 'muted' }, a.description))), a.category, groupNames(a.groupIds, 'Todos'), appStatus(a),
-      h('div', { class: 'buttons' }, !a.url && h('button', { onclick: () => releases(a.id) }, 'Versões'), h('button', { onclick: () => editApp(a) }, 'Editar')),
+      h('div', { class: 'app-name' }, tile(a), h('div', {}, h('strong', {}, a.name), h('div', { class: 'muted' }, a.description))), a.category, groupNames(a.groupIds, 'Todos'),
+      h('div', {}, appStatus(a), a.syncError && h('div', { class: 'error' }, a.syncError)),
+      h('div', { class: 'buttons' }, a.repo && h('button', { onclick: () => releases(a.id) }, 'Versões'), h('button', { onclick: () => editApp(a) }, 'Editar')),
     ]), 'Nenhum app cadastrado.'),
   ],
   members: () => [
@@ -228,55 +231,32 @@ function editApp(a) {
     const { logo, ...body } = b;
     if (logo.size > 300_000) throw new Error('O logo pode ter no máximo 300 KB.');
     if (logo.size) body.icon = await readDataUrl(logo);
-    await api(a ? 'PATCH' : 'POST', org(a ? `/apps/${a.id}` : '/apps'), body);
-    await done('App salvo.');
+    const { syncError } = await api(a ? 'PATCH' : 'POST', org(a ? `/apps/${a.id}` : '/apps'), body);
+    await done(syncError ? `App salvo, com aviso do GitHub: ${syncError}` : 'App salvo.');
   },
   field('Nome', { name: 'name', value: a?.name ?? '' }), field('Descrição', { name: 'description', value: a?.description ?? '', required: false }),
   h('div', { class: 'logo' }, a && tile(a), field(a?.icon ? 'Trocar logo' : 'Logo', { name: 'logo', type: 'file', accept: '.png,.jpg,.jpeg,.webp,.svg', required: !a?.icon }, 'Quadrado, com até 300 KB.')),
   field('Categoria', { name: 'category', value: a?.category ?? '', required: false }),
-  field('Link', { name: 'url', type: 'url', value: a?.url ?? '', required: false }, 'Só para sistemas web. Deixe vazio para apps com download.'),
+  field('Link', { name: 'url', type: 'url', value: a?.url ?? '', required: false }, 'Só para sistemas web.'),
+  field('Repositório no GitHub', { name: 'repo', value: a?.repo ?? '', required: false, placeholder: 'dono/repositorio', disabled: !session.user.isOwner }, session.user.isOwner ? 'Para apps com download. As versões vêm das releases.' : 'Só o dono do NextApps pode mudar.'),
+  field('Nome do arquivo contém', { name: 'asset', value: a?.asset ?? '', required: false }, 'Preencha se a release tiver mais de um .exe ou .zip.'),
+  field('Arquivo que abre o app dentro do .zip', { name: 'entry', value: a?.entry ?? '', required: false, placeholder: 'MeuApp/MeuApp.exe' }, 'Só para releases em .zip.'),
   choice('Atualizações', 'policy', [['ask', 'Avisar e a pessoa atualiza'], ['auto', 'Atualizar automaticamente']], a?.policy ?? 'ask'),
   groupPicker('Quem vê (sem marcar nenhum, todos veem)', a?.groupIds),
-  a && h('div', {}, h('button', { type: 'button', class: 'danger', onclick: () => confirmDo(`Excluir ${a.name}?`, 'As versões e arquivos deste app serão apagados do servidor. Não dá para desfazer.', 'Excluir', () => api('DELETE', org(`/apps/${a.id}`))) }, 'Excluir app'))));
+  a && h('div', {}, h('button', { type: 'button', class: 'danger', onclick: () => confirmDo(`Excluir ${a.name}?`, 'O app sai do catálogo. As releases no GitHub não são apagadas.', 'Excluir', () => api('DELETE', org(`/apps/${a.id}`))) }, 'Excluir app'))));
 }
 
-function upload(path, file, onProgress) {
-  return new Promise((resolve, reject) => {
-    const xhr = new XMLHttpRequest();
-    xhr.open('POST', path);
-    xhr.setRequestHeader('authorization', `Bearer ${session.token}`);
-    xhr.upload.onprogress = (e) => onProgress(e.loaded / e.total);
-    xhr.onload = () => (xhr.status === 200 ? resolve() : reject(new Error(JSON.parse(xhr.responseText || '{}').error ?? 'O envio falhou.')));
-    xhr.onerror = () => reject(new Error('O envio foi interrompido.'));
-    xhr.send(file);
-  });
-}
 function releases(appId) {
   const a = data.apps.find((x) => x.id === appId);
-  const bar = h('progress', { max: 1, value: 0, hidden: true });
-  const entry = field('Arquivo que abre o app dentro do .zip', { name: 'entry', required: false, placeholder: 'MeuApp/MeuApp.exe' });
-  entry.hidden = true;
-  const next = a.releases[0]?.version.replace(/\d+$/, (n) => Number(n) + 1) ?? '1.0.0';
-  const toggle = (r, body) => act(async () => { await api('PATCH', org(`/releases/${r.id}`), body); }).then(() => releases(appId));
+  const toggle = (r) => act(() => api('PATCH', org(`/releases/${r.id}`), { active: !r.active })).then(() => releases(appId));
   openDialog(`Versões de ${a.name}`,
-    formOf('Publicar versão', async (b) => {
-      const q = new URLSearchParams({ version: b.version, channel: b.channel, notes: b.notes, fileName: b.file.name, entry: b.entry });
-      bar.hidden = false;
-      try {
-        await upload(org(`/apps/${a.id}/releases?${q}`), b.file, (v) => { bar.value = v; });
-      } finally {
-        bar.hidden = true;
-      }
-      await done(`Versão ${b.version} publicada.`);
-    },
-    field('Arquivo', { name: 'file', type: 'file', accept: '.exe,.zip', onchange: (e) => { entry.hidden = !/\.zip$/i.test(e.target.files[0]?.name ?? ''); } }, 'Um .exe que abre sem instalar, ou um .zip com a pasta do app.'),
-    entry, field('Versão', { name: 'version', value: next, pattern: '\\d+\\.\\d+\\.\\d+' }),
-    choice('Canal', 'channel', [['stable', 'Estável, para todos'], ['beta', 'Beta, só para quem testa']], 'stable'),
-    field('Novidades', { name: 'notes', rows: 3, maxLength: 2000, required: false }), bar),
-    a.releases.map((r) => h('div', { class: 'release' },
+    h('p', { class: 'muted' }, `Lidas das releases de ${a.repo}. Para publicar uma versão, crie uma release com tag como v1.0.0 e o .exe ou .zip anexado. Marcada como pre-release, ela vai só para quem recebe beta.`),
+    a.syncedAt > 0 && h('p', { class: 'muted' }, `Última leitura do GitHub: ${new Date(a.syncedAt).toLocaleString('pt-BR')}`),
+    a.syncError && h('p', { class: 'error' }, a.syncError),
+    a.releases.length ? a.releases.map((r) => h('div', { class: 'release' },
       h('div', {}, h('strong', {}, r.version), ` ${r.channel === 'beta' ? 'beta' : 'estável'} · ${size(r.size)} · ${r.fileName}`, !r.active && h('span', { class: 'off' }, ' · retirada')),
-      r.channel === 'beta' && h('button', { onclick: () => toggle(r, { channel: 'stable' }) }, 'Liberar para todos'),
-      h('button', { onclick: () => toggle(r, { active: !r.active }) }, r.active ? 'Retirar' : 'Publicar de novo'))));
+      h('button', { onclick: () => toggle(r) }, r.active ? 'Retirar' : 'Oferecer de novo'))) : h('p', {}, 'Nenhuma versão ainda.'),
+    h('div', { class: 'row' }, h('button', { onclick: () => dialog.close() }, 'Fechar')));
 }
 
 start();

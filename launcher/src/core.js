@@ -2,6 +2,7 @@
 //
 // Em disco:  <root>/config.json  servidor, sessão e máquina
 //            <root>/state.json   o que está instalado
+//            <root>/catalog.json última resposta do servidor (cache)
 //            <root>/apps/<org>/<app>/<versão>/   uma pasta por versão
 import fs from 'node:fs';
 import path from 'node:path';
@@ -14,6 +15,10 @@ import { Readable, Transform } from 'node:stream';
 import { compareVersions, VERSION_RE } from './version.js';
 
 const run = promisify(execFile);
+// Consulta o servidor no máximo 3 vezes por dia. Fora disso, vale o catálogo guardado ou o botão de verificar.
+const CHECK_EVERY = 8 * 3600_000;
+const RETRY_ERROR = 3600_000;
+const RETRY_OFFLINE = 15 * 60_000;
 const UUID_RE = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 
 const PRIVATE_HOST = /^(localhost|127\.\d+\.\d+\.\d+|10\.\d+\.\d+\.\d+|192\.168\.\d+\.\d+|172\.(1[6-9]|2\d|3[01])\.\d+\.\d+|[a-z0-9-]+|[a-z0-9.-]+\.(local|lan))$/i;
@@ -86,7 +91,9 @@ export class Launcher {
     } catch {
       this.token = null;
     }
-    this.catalog = null;
+    // O cache só vale para a organização em que foi gravado.
+    const saved = this.token ? readJson(path.join(root, 'catalog.json'), null) : null;
+    this.catalog = saved?.org?.slug === this.config.org ? saved : null;
     this.offline = false;
     this.busy = new Set();
     for (const key of Object.keys(this.state.installs)) this.cleanup(key);
@@ -94,6 +101,11 @@ export class Launcher {
 
   saveConfig() { writeJson(path.join(this.root, 'config.json'), this.config); }
   saveState() { writeJson(path.join(this.root, 'state.json'), this.state); }
+  setCatalog(catalog) {
+    this.catalog = catalog;
+    if (catalog) writeJson(path.join(this.root, 'catalog.json'), catalog);
+    else fs.rmSync(path.join(this.root, 'catalog.json'), { force: true });
+  }
 
   // ---------- servidor ----------
   async request(pathname, { method = 'GET', body, server = this.config.server, token = this.token } = {}) {
@@ -105,7 +117,7 @@ export class Launcher {
         body: body && JSON.stringify(body),
       });
     } catch {
-      throw Object.assign(new Error('Não foi possível falar com o servidor. Confira o endereço e a rede.'), { offline: true });
+      throw Object.assign(new Error('Não foi possível falar com o servidor. Confira o endereço e a rede.'), { offline: true, unreachable: true });
     }
     if (!res.ok) {
       const data = await res.json().catch(() => ({}));
@@ -118,8 +130,9 @@ export class Launcher {
 
   forgetSession() {
     this.token = null;
-    this.catalog = null;
+    this.setCatalog(null);
     delete this.config.token;
+    delete this.config.nextCheck;
     this.saveConfig();
   }
 
@@ -144,36 +157,50 @@ export class Launcher {
   async selectOrg(slug) {
     if (!this.config.orgs?.some((o) => o.slug === slug)) throw new Error('Organização não encontrada.');
     this.config.org = slug;
-    this.catalog = null;
+    this.setCatalog(null);
     this.saveConfig();
     await this.refresh();
   }
   get org() { return this.config.orgs?.find((o) => o.slug === this.config.org); }
 
-  async refresh() {
+  // Se o relógio do computador voltou no tempo, a espera guardada não vale.
+  get due() {
+    const wait = (this.config.nextCheck ?? 0) - Date.now();
+    return Boolean(this.token) && (wait <= 0 || wait > CHECK_EVERY);
+  }
+  scheduleCheck(wait) {
+    this.config.nextCheck = Date.now() + wait;
+    this.saveConfig();
+  }
+
+  // Uma única chamada traz perfil e catálogo e conta o que está instalado aqui.
+  // Com "force" (botão de verificar), o servidor também relê o GitHub.
+  async refresh({ force = false } = {}) {
     if (!this.token) return;
+    const slug = this.config.org;
     try {
-      this.setProfile(await this.json('/api/me'));
-      const slug = this.config.org;
-      const catalog = slug ? await this.json(`/api/orgs/${slug}/catalog`) : null;
-      if (slug === this.config.org) this.catalog = catalog;
+      const { catalog, ...profile } = await this.json('/api/check', { method: 'POST', body: { org: slug, force, ...this.machine() } });
+      if (slug !== this.config.org) return; // trocou de organização enquanto esperava
+      this.setProfile(profile);
+      this.setCatalog(catalog);
       this.offline = false;
-      this.checkedAt = Date.now();
-      await this.report();
+      this.config.checkedAt = Date.now();
+      this.scheduleCheck(CHECK_EVERY);
     } catch (e) {
+      if (this.token) this.scheduleCheck(e.unreachable ? RETRY_OFFLINE : RETRY_ERROR);
       if (!e.offline) throw e;
       this.offline = true;
     }
   }
-  // Conta ao servidor o que está instalado aqui (inventário do administrador).
-  async report() {
-    if (!this.org) return;
+  machine() {
     const installs = Object.values(this.state.installs)
-      .filter((i) => i.orgId === this.org.id)
+      .filter((i) => i.orgId === this.org?.id)
       .map((i) => ({ appId: i.appId, version: i.version }));
-    await this.request(`/api/orgs/${this.org.slug}/report`, {
-      method: 'POST', body: { machineId: this.config.machineId, hostname: os.hostname(), installs },
-    }).catch(() => {});
+    return { machineId: this.config.machineId, hostname: os.hostname(), installs };
+  }
+  // Atualiza o inventário do administrador logo depois de instalar, voltar ou remover.
+  async report() {
+    if (this.org) await this.request(`/api/orgs/${this.org.slug}/report`, { method: 'POST', body: this.machine() }).catch(() => {});
   }
 
   // ---------- instalação ----------
@@ -197,7 +224,10 @@ export class Launcher {
   }
 
   async download(release, file, onProgress) {
-    const res = await this.request(`/api/orgs/${this.org.slug}/releases/${encodeURIComponent(release.id)}/file`);
+    // O servidor dá um endereço temporário, e o arquivo vem direto do GitHub. A sessão não vai junto.
+    const { url } = await this.json(`/api/orgs/${this.org.slug}/releases/${encodeURIComponent(release.id)}/file`);
+    const res = await this.fetch(url).catch(() => null);
+    if (!res?.ok) throw new Error('Não foi possível baixar o arquivo do GitHub. Tente de novo.');
     const hash = createHash('sha256');
     let done = 0;
     let shown = -1;
@@ -351,7 +381,7 @@ export class Launcher {
       });
     }
     return {
-      loggedIn: true, name: this.config.name, server: this.config.server, offline: this.offline, checkedAt: this.checkedAt ?? null,
+      loggedIn: true, name: this.config.name, server: this.config.server, offline: this.offline, checkedAt: this.config.checkedAt ?? null,
       orgs: this.config.orgs ?? [], org: this.org ?? null, apps,
     };
   }

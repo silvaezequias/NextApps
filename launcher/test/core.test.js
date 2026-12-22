@@ -56,7 +56,7 @@ test('instala, atualiza, volta e desinstala', async (t) => {
 test('versão retirada pelo administrador volta para a anterior', async (t) => {
   const { s, l, id, login, view } = await setup(t);
   await s.publish(id, '1.0.0', exe('um'));
-  const bad = (await s.publish(id, '1.1.0', exe('ruim'))).data;
+  const bad = await s.publish(id, '1.1.0', exe('ruim'));
   await login();
   await l.installApp(id);
   await s.admin('PATCH', `/releases/${bad.id}`, { active: false });
@@ -73,10 +73,13 @@ test('abre pacote .zip e recusa zip sem o arquivo de entrada', async (t) => {
   const zip = path.join(root, 'p.zip');
   execFileSync(path.join(process.env.SystemRoot, 'System32', 'tar.exe'), ['-a', '-cf', zip, '-C', path.join(root, 'src'), 'Meu App']);
   const body = fs.readFileSync(zip);
-  await s.publish(id, '1.0.0', body, { fileName: 'p.zip', entry: 'Meu App/app.exe' });
-  await s.publish(id, '1.1.0', body, { fileName: 'p.zip', entry: 'nao-existe.exe' });
+  await s.admin('PATCH', `/apps/${id}`, { entry: 'Meu App/app.exe' });
+  await s.publish(id, '1.0.0', body, { fileName: 'p.zip' });
   await login();
   await l.installApp(id, '1.0.0');
+  await s.admin('PATCH', `/apps/${id}`, { entry: 'nao-existe.exe' });
+  await s.publish(id, '1.1.0', body, { fileName: 'p.zip' });
+  await l.refresh();
   assert.equal(content(), 'MZzip');
   await assert.rejects(l.installApp(id, '1.1.0'), /não contém/);
   assert.equal(view().installed, '1.0.0');
@@ -87,7 +90,7 @@ test('descarta download corrompido e mantém a versão atual', async (t) => {
   let corrupt = false;
   const fetchFn = async (url, init) => {
     const res = await fetch(url, init);
-    return corrupt && url.endsWith('/file') ? new Response(Buffer.from('MZxxxx')) : res;
+    return corrupt && url.includes('/asset-file/') ? new Response(Buffer.from('MZxxxx')) : res;
   };
   const { s, l, id, login, content } = await setup(t, { fetch: fetchFn });
   await s.publish(id, '1.0.0', exe('um'));
@@ -128,6 +131,38 @@ test('sem servidor, os apps instalados continuam abrindo', async (t) => {
   assert.equal(view.offline, true);
   assert.equal(view.apps[0].installed, '1.0.0');
   assert.ok(fs.existsSync(again.entryPath(id)));
+});
+
+test('consulta o servidor 3 vezes por dia e guarda o catálogo entre aberturas', async (t) => {
+  let calls = 0;
+  const { s, l, id, login, make } = await setup(t, { fetch: (...a) => { calls++; return fetch(...a); } });
+  await s.publish(id, '1.0.0', exe('um'));
+  await login();
+  assert.equal(calls, 2, 'login e uma consulta');
+  assert.equal(l.due, false);
+  const again = make();
+  assert.equal(again.due, false, 'abrir de novo não consulta');
+  assert.equal(again.view().apps[0].releases[0].version, '1.0.0');
+  assert.ok(again.view().checkedAt);
+
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  t.mock.timers.tick(8 * 3600_000 - 1000);
+  assert.equal(again.due, false);
+  t.mock.timers.tick(1000);
+  assert.equal(again.due, true);
+  t.mock.timers.reset();
+
+  // O botão de verificar consulta na hora, inclusive o GitHub.
+  s.gh.release(`acme/${id}`, 'v1.1.0', { 'app.exe': exe('dois') });
+  s.wait(61_000);
+  await again.refresh();
+  assert.equal(again.view().apps[0].releases[0].version, '1.0.0');
+  await again.refresh({ force: true });
+  assert.equal(again.view().apps[0].releases[0].version, '1.1.0');
+  await again.installApp(id);
+  assert.equal(s.gh.leaked, undefined, 'a sessão não vai para o GitHub');
+  await again.logout();
+  assert.equal(make().catalog, null, 'sair apaga o catálogo guardado');
 });
 
 test('regras de atualização e de endereço', () => {

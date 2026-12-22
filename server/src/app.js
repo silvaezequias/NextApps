@@ -1,11 +1,7 @@
-import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
-import { createHash, randomBytes } from 'node:crypto';
-import { pipeline } from 'node:stream/promises';
-import { Transform } from 'node:stream';
-import { openDb } from './db.js';
 import { createSession, hashPassword, hashToken, loginLimiter, verifyPassword } from './auth.js';
+import { toVersions } from './github.js';
 import { compareVersions, VERSION_RE } from './version.js';
 import { SEED_APPS, SEED_GROUP, SEED_ORG, SEED_RESTRICTED_CATEGORY } from './seed.js';
 
@@ -66,26 +62,22 @@ function seedIcon(appName) {
   const file = path.join(import.meta.dirname, '..', 'icons', `${slugify(appName)}.svg`);
   return `data:image/svg+xml;base64,${fs.readFileSync(file).toString('base64')}`;
 }
+function repoName(value) {
+  if (!value) return '';
+  const s = text(value, 'repositório', { max: 200 }).replace(/^https?:\/\/github\.com\//i, '').replace(/(\.git)?\/*$/i, '');
+  if (!/^[\w.-]+\/[\w.-]+$/.test(s) || s.split('/').some((p) => /^\.+$/.test(p))) fail(400, 'Informe o repositório como dono/nome.');
+  return s;
+}
 
-const PUBLIC_DIR = path.join(import.meta.dirname, '..', 'public');
-const STATIC = {
-  '/': ['index.html', 'text/html; charset=utf-8'],
-  '/admin.js': ['admin.js', 'text/javascript; charset=utf-8'],
-  '/admin.css': ['admin.css', 'text/css; charset=utf-8'],
-  '/base.css': ['base.css', 'text/css; charset=utf-8'],
-  '/hanken-grotesk.woff2': ['hanken-grotesk.woff2', 'font/woff2'],
-};
+// O GitHub é lido no máximo 3 vezes por dia por app. O botão de verificar fura
+// essa espera, mas não mais de uma vez por minuto. No resto do tempo vale o que está no banco.
+export const SYNC_EVERY = 8 * 3600_000;
+const SYNC_GAP = 60_000;
+const SYNC_RETRY = 30 * 60_000;
 
-export function createApp({ dataDir, maxUpload = 2 * 1024 ** 3 }) {
-  const filesDir = path.join(dataDir, 'files');
-  const tmpDir = path.join(dataDir, 'tmp');
-  fs.rmSync(tmpDir, { recursive: true, force: true });
-  fs.mkdirSync(filesDir, { recursive: true });
-  fs.mkdirSync(tmpDir, { recursive: true });
-  const db = openDb(path.join(dataDir, 'nextapps.db'));
-  const limiter = loginLimiter();
-  const needsSetup = () => !db.get('SELECT 1 FROM users LIMIT 1');
-  let setupCode = needsSetup() ? randomBytes(5).toString('hex').toUpperCase() : null;
+export function createApp({ db, github, setupCode = '', now = Date.now }) {
+  const limiter = loginLimiter(db);
+  const needsSetup = async (on = db) => !(await on.get('SELECT 1 AS x FROM users LIMIT 1'));
 
   // ---------- consultas ----------
   const membership = (org, user) => db.get('SELECT * FROM memberships WHERE org_id=? AND user_id=?', org.id, user.id);
@@ -94,54 +86,111 @@ export function createApp({ dataDir, maxUpload = 2 * 1024 ** 3 }) {
       ? db.all(`SELECT id, slug, name, 'admin' AS role FROM orgs ORDER BY name`)
       : db.all(`SELECT o.id, o.slug, o.name, m.role FROM orgs o JOIN memberships m ON m.org_id=o.id
                 WHERE m.user_id=? ORDER BY o.name`, user.id);
-  const profile = (user) => ({
+  const profile = async (user) => ({
     user: { id: user.id, username: user.username, name: user.name, isOwner: Boolean(user.is_owner) },
-    orgs: orgsOf(user),
+    orgs: await orgsOf(user),
   });
 
-  function orgFor(user, slug) {
-    const org = db.get('SELECT * FROM orgs WHERE slug=?', slug);
-    const m = org && membership(org, user);
+  async function orgFor(user, slug) {
+    const org = await db.get('SELECT * FROM orgs WHERE slug=?', slug);
+    const m = org && await membership(org, user);
     if (!org || (!m && !user.is_owner)) fail(404, 'Organização não encontrada.');
     return { org, isAdmin: Boolean(user.is_owner) || m?.role === 'admin', beta: Boolean(m?.beta) };
   }
-  function adminOrg(user, slug) {
-    const ctx = orgFor(user, slug);
+  async function adminOrg(user, slug) {
+    const ctx = await orgFor(user, slug);
     if (!ctx.isAdmin) fail(403, 'Só administradores da organização podem fazer isso.');
     return ctx.org;
   }
-  const canSeeApp = (ctx, user, app) =>
-    ctx.isAdmin ||
-    !db.get('SELECT 1 FROM app_groups WHERE app_id=?', app.id) ||
-    Boolean(db.get(`SELECT 1 FROM app_groups a JOIN group_users u ON u.group_id=a.group_id
-                    WHERE a.app_id=? AND u.user_id=?`, app.id, user.id));
-
-  function visibleReleases(ctx, app) {
-    return db
-      .all('SELECT * FROM releases WHERE app_id=? AND active=1', app.id)
-      .filter((r) => r.channel === 'stable' || ctx.beta)
-      .sort((a, b) => compareVersions(b.version, a.version));
+  // App sem grupo é visível para todos da organização.
+  const visibleApps = (ctx, user) => db.all(`SELECT a.* FROM apps a WHERE a.org_id=? AND (?=1
+      OR NOT EXISTS (SELECT 1 FROM app_groups g WHERE g.app_id=a.id)
+      OR EXISTS (SELECT 1 FROM app_groups g JOIN group_users u ON u.group_id=g.group_id WHERE g.app_id=a.id AND u.user_id=?))
+    ORDER BY a.category, a.name`, ctx.org.id, ctx.isAdmin ? 1 : 0, user.id);
+  async function releasesByApp(org, filter = () => true) {
+    const rows = await db.all('SELECT r.* FROM releases r JOIN apps a ON a.id=r.app_id WHERE a.org_id=?', org.id);
+    return Map.groupBy(rows.filter(filter).sort((a, b) => compareVersions(b.version, a.version)), (r) => r.app_id);
   }
+  const offered = (ctx) => (r) => r.active === 1 && (r.channel === 'stable' || ctx.beta);
   const releaseView = (r) => ({
     id: r.id, version: r.version, channel: r.channel, notes: r.notes, fileName: r.file_name,
     entry: r.entry, sha256: r.sha256, size: r.size, createdAt: r.created_at,
   });
-  const orgItem = (table, org, id, label) =>
-    db.get(`SELECT * FROM ${table} WHERE id=? AND org_id=?`, id, org.id) ?? fail(404, `${label} não encontrado.`);
+  const orgItem = async (table, org, id, label) =>
+    await db.get(`SELECT * FROM ${table} WHERE id=? AND org_id=?`, id, org.id) ?? fail(404, `${label} não encontrado.`);
 
-  function checkGroups(org, ids) {
+  async function catalogOf(ctx, user) {
+    const [visible, releases] = [await visibleApps(ctx, user), await releasesByApp(ctx.org, offered(ctx))];
+    const apps = visible
+      .map((app) => ({
+        id: app.id, name: app.name, description: app.description, category: app.category,
+        url: app.url, policy: app.policy, icon: app.icon, releases: app.url ? [] : (releases.get(app.id) ?? []).map(releaseView),
+      }))
+      .filter((app) => app.url || app.releases.length);
+    return { org: { id: ctx.org.id, slug: ctx.org.slug, name: ctx.org.name }, apps };
+  }
+
+  async function saveMachine(org, user, body) {
+    const machineId = text(body.machineId, 'máquina', { max: 64 });
+    const hostname = text(body.hostname, 'nome da máquina', { max: 100 });
+    const known = new Set((await db.all('SELECT id FROM apps WHERE org_id=?', org.id)).map((a) => a.id));
+    const installs = (Array.isArray(body.installs) ? body.installs : [])
+      .filter((i) => known.has(i?.appId) && VERSION_RE.test(i?.version))
+      .slice(0, 500)
+      .map((i) => ({ appId: i.appId, version: i.version }));
+    await db.run(`INSERT INTO machines VALUES (?,?,?,?,?,?) ON CONFLICT (org_id, machine_id) DO UPDATE SET
+            hostname=excluded.hostname, username=excluded.username, installs=excluded.installs, seen_at=excluded.seen_at`,
+      org.id, machineId, hostname, user.username, JSON.stringify(installs), now());
+  }
+
+  async function checkGroups(org, ids) {
     if (!Array.isArray(ids)) fail(400, 'Lista de grupos inválida.');
-    const unique = [...new Set(ids)];
-    for (const id of unique) orgItem('groups', org, String(id), 'Grupo');
+    const unique = [...new Set(ids.map(String))];
+    for (const id of unique) await orgItem('groups', org, id, 'Grupo');
     return unique;
   }
-  function setAppGroups(appId, ids) {
-    db.run('DELETE FROM app_groups WHERE app_id=?', appId);
-    for (const g of ids) db.run('INSERT INTO app_groups VALUES (?,?)', appId, g);
+  async function setAppGroups(on, appId, ids) {
+    await on.run('DELETE FROM app_groups WHERE app_id=?', appId);
+    for (const g of ids) await on.run('INSERT INTO app_groups VALUES (?,?)', appId, g);
   }
-  function setUserGroups(org, userId, ids) {
-    db.run('DELETE FROM group_users WHERE user_id=? AND group_id IN (SELECT id FROM groups WHERE org_id=?)', userId, org.id);
-    for (const g of ids) db.run('INSERT INTO group_users VALUES (?,?)', g, userId);
+  async function setUserGroups(on, org, userId, ids) {
+    await on.run('DELETE FROM group_users WHERE user_id=? AND group_id IN (SELECT id FROM groups WHERE org_id=?)', userId, org.id);
+    for (const g of ids) await on.run('INSERT INTO group_users VALUES (?,?)', g, userId);
+  }
+
+  // ---------- versões no GitHub ----------
+  async function syncApp(app) {
+    try {
+      const { changed, etag, list } = await github.releases(app.repo, app.etag);
+      if (!changed) return await db.run(`UPDATE apps SET sync_error='' WHERE id=? AND etag=?`, app.id, app.etag);
+      const { versions, problems } = toVersions(list, app);
+      await db.tx(async (tx) => {
+        for (const v of versions) {
+          await tx.run(`INSERT INTO releases (id,app_id,version,channel,notes,file_name,entry,sha256,size,asset_id,created_at)
+              VALUES (?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT (app_id, version) DO UPDATE SET channel=excluded.channel, notes=excluded.notes,
+              file_name=excluded.file_name, entry=excluded.entry, sha256=excluded.sha256, size=excluded.size, asset_id=excluded.asset_id,
+              created_at=excluded.created_at`,
+          db.id(), app.id, v.version, v.channel, v.notes, v.fileName, v.entry, v.sha256, v.size, v.assetId, v.createdAt);
+        }
+        await tx.run('DELETE FROM releases WHERE app_id=? AND NOT (version = ANY(?::text[]))', app.id, versions.map((v) => v.version));
+        // Com problema não guarda o etag: a próxima leitura refaz a conta e mantém o aviso.
+        await tx.run('UPDATE apps SET etag=?, sync_error=? WHERE id=?', problems.length ? '' : etag, problems.slice(0, 5).join('; '), app.id);
+      });
+    } catch (e) {
+      console.error(`GitHub (${app.name}):`, e.message);
+      await db.run('UPDATE apps SET sync_error=?, synced_at=? WHERE id=?', e.message.slice(0, 300), now() - SYNC_EVERY + SYNC_RETRY, app.id);
+    }
+  }
+  // O UPDATE reserva a leitura: com vários pedidos ao mesmo tempo, só um vai ao GitHub.
+  async function syncOrg(org, force) {
+    const due = await db.all(`UPDATE apps SET synced_at=? WHERE org_id=? AND repo<>'' AND synced_at<=? RETURNING *`,
+      now(), org.id, now() - (force ? SYNC_GAP : SYNC_EVERY));
+    await Promise.all(due.map(syncApp));
+  }
+  async function syncNow(id) {
+    const app = await db.get(`UPDATE apps SET synced_at=? WHERE id=? AND repo<>'' RETURNING *`, now(), id);
+    if (app) await syncApp(app);
+    return (await db.get('SELECT sync_error FROM apps WHERE id=?', id)).sync_error;
   }
 
   // ---------- rotas ----------
@@ -149,369 +198,300 @@ export function createApp({ dataDir, maxUpload = 2 * 1024 ** 3 }) {
   const route = (method, pattern, handler, opts = {}) =>
     routes.push({ method, re: new RegExp(`^${pattern.replace(/:(\w+)/g, '(?<$1>[^/]+)')}$`), handler, ...opts });
 
-  route('GET', '/api/status', () => ({ name: 'NextApps', needsSetup: needsSetup() }), { open: true });
+  route('GET', '/api/status', async () => ({ name: 'NextApps', needsSetup: await needsSetup() }), { open: true });
 
   route('POST', '/api/setup', async ({ body, ip }) => {
-    if (!needsSetup()) fail(409, 'O NextApps já foi configurado.');
+    if (!(await needsSetup())) fail(409, 'O NextApps já foi configurado.');
+    if (!setupCode) fail(503, 'Defina a variável SETUP_CODE no servidor antes de configurar.');
     const key = `setup|${ip}`;
-    if (limiter.blocked(key)) fail(429, 'Muitas tentativas. Espere um minuto.');
-    if (String(body.code ?? '').trim().toUpperCase() !== setupCode) {
-      limiter.fail(key);
-      fail(403, 'Código de configuração incorreto. Ele aparece na janela do servidor.');
+    if (await limiter.blocked(key)) fail(429, 'Muitas tentativas. Espere um minuto.');
+    if (String(body.code ?? '').trim().toUpperCase() !== setupCode.trim().toUpperCase()) {
+      await limiter.fail(key);
+      fail(403, 'Código de configuração incorreto.');
     }
     const user = { id: db.id(), username: username(body.username), name: text(body.name, 'nome'), is_owner: 1 };
     const hash = await hashPassword(password(body.password));
-    db.tx(() => {
-      if (!needsSetup()) fail(409, 'O NextApps já foi configurado.');
-      db.run('INSERT INTO users VALUES (?,?,?,?,1)', user.id, user.username, user.name, hash);
+    await db.tx(async (tx) => {
+      await tx.run('LOCK TABLE users IN EXCLUSIVE MODE');
+      if (!(await needsSetup(tx))) fail(409, 'O NextApps já foi configurado.');
+      await tx.run('INSERT INTO users VALUES (?,?,?,?,1)', user.id, user.username, user.name, hash);
       const orgId = db.id();
       const groupId = db.id();
-      db.run('INSERT INTO orgs VALUES (?,?,?)', orgId, SEED_ORG.slug, SEED_ORG.name);
-      db.run(`INSERT INTO memberships VALUES (?,?,'admin',0)`, orgId, user.id);
-      db.run('INSERT INTO groups VALUES (?,?,?)', groupId, orgId, SEED_GROUP);
+      await tx.run('INSERT INTO orgs VALUES (?,?,?)', orgId, SEED_ORG.slug, SEED_ORG.name);
+      await tx.run(`INSERT INTO memberships VALUES (?,?,'admin',0)`, orgId, user.id);
+      await tx.run('INSERT INTO groups VALUES (?,?,?)', groupId, orgId, SEED_GROUP);
       for (const [category, name, description] of SEED_APPS) {
         const id = db.id();
-        db.run('INSERT INTO apps (id,org_id,name,description,category,icon) VALUES (?,?,?,?,?,?)', id, orgId, name, description, category, seedIcon(name));
-        if (category === SEED_RESTRICTED_CATEGORY) setAppGroups(id, [groupId]);
+        await tx.run('INSERT INTO apps (id,org_id,name,description,category,icon) VALUES (?,?,?,?,?,?)', id, orgId, name, description, category, seedIcon(name));
+        if (category === SEED_RESTRICTED_CATEGORY) await setAppGroups(tx, id, [groupId]);
       }
     });
-    setupCode = null;
-    return { token: createSession(db, user.id), ...profile(user) };
+    return { token: await createSession(db, user.id), ...await profile(user) };
   }, { open: true });
 
   route('POST', '/api/login', async ({ body, ip }) => {
     const name = String(body.username ?? '').trim().toLowerCase().slice(0, 60);
     const key = `${ip}|${name}`;
-    if (limiter.blocked(key)) fail(429, 'Muitas tentativas. Espere um minuto e tente de novo.');
-    const user = db.get('SELECT * FROM users WHERE username=?', name);
+    if (await limiter.blocked(key)) fail(429, 'Muitas tentativas. Espere um minuto e tente de novo.');
+    const user = await db.get('SELECT * FROM users WHERE username=?', name);
     if (!(await verifyPassword(String(body.password ?? '').slice(0, 200), user?.password))) {
-      limiter.fail(key);
+      await limiter.fail(key);
       fail(401, 'Usuário ou senha incorretos.');
     }
-    limiter.reset(key);
-    return { token: createSession(db, user.id), ...profile(user) };
+    await limiter.reset(key);
+    return { token: await createSession(db, user.id), ...await profile(user) };
   }, { open: true });
 
-  route('POST', '/api/logout', ({ tokenHash }) => {
-    db.run('DELETE FROM sessions WHERE token_hash=?', tokenHash);
+  route('POST', '/api/logout', async ({ tokenHash }) => {
+    await db.run('DELETE FROM sessions WHERE token_hash=?', tokenHash);
     return { ok: true };
   });
   route('GET', '/api/me', ({ user }) => profile(user));
 
-  route('GET', '/api/orgs/:slug/catalog', ({ user, params }) => {
-    const ctx = orgFor(user, params.slug);
-    const apps = [];
-    for (const app of db.all('SELECT * FROM apps WHERE org_id=? ORDER BY category, name', ctx.org.id)) {
-      if (!canSeeApp(ctx, user, app)) continue;
-      const releases = app.url ? [] : visibleReleases(ctx, app).map(releaseView);
-      if (!app.url && !releases.length) continue;
-      apps.push({
-        id: app.id, name: app.name, description: app.description, category: app.category,
-        url: app.url, policy: app.policy, icon: app.icon, releases,
-      });
-    }
-    return { org: { id: ctx.org.id, slug: ctx.org.slug, name: ctx.org.name }, apps };
+  // Tudo o que o launcher precisa em uma única chamada: perfil, catálogo e inventário da máquina.
+  route('POST', '/api/check', async ({ user, body }) => {
+    const me = await profile(user);
+    const slug = (me.orgs.find((o) => o.slug === body.org) ?? me.orgs[0])?.slug;
+    if (!slug) return { ...me, catalog: null };
+    const ctx = await orgFor(user, slug);
+    await syncOrg(ctx.org, body.force === true);
+    await saveMachine(ctx.org, user, body);
+    return { ...me, catalog: await catalogOf(ctx, user) };
   });
 
-  route('GET', '/api/orgs/:slug/releases/:id/file', async ({ user, params, res }) => {
-    const ctx = orgFor(user, params.slug);
-    const r = db.get('SELECT r.* FROM releases r JOIN apps a ON a.id=r.app_id WHERE r.id=? AND a.org_id=?', params.id, ctx.org.id);
-    const app = r && db.get('SELECT * FROM apps WHERE id=?', r.app_id);
-    if (!r || !canSeeApp(ctx, user, app) || !visibleReleases(ctx, app).some((v) => v.id === r.id)) fail(404, 'Versão não encontrada.');
-    const file = path.join(filesDir, r.sha256);
-    if (!fs.existsSync(file)) fail(410, 'O arquivo desta versão não está mais no servidor.');
-    res.writeHead(200, {
-      'content-type': 'application/octet-stream',
-      'content-length': r.size,
-      'content-disposition': `attachment; filename*=UTF-8''${encodeURIComponent(r.file_name)}`,
-    });
-    await pipeline(fs.createReadStream(file), res);
-  });
-
-  route('POST', '/api/orgs/:slug/report', ({ user, params, body }) => {
-    const { org } = orgFor(user, params.slug);
-    const machineId = text(body.machineId, 'máquina', { max: 64 });
-    const known = new Set(db.all('SELECT id FROM apps WHERE org_id=?', org.id).map((a) => a.id));
-    const installs = (Array.isArray(body.installs) ? body.installs : [])
-      .filter((i) => known.has(i?.appId) && VERSION_RE.test(i?.version))
-      .slice(0, 500)
-      .map((i) => ({ appId: i.appId, version: i.version }));
-    db.run(`INSERT INTO machines VALUES (?,?,?,?,?,?) ON CONFLICT (org_id, machine_id) DO UPDATE SET
-            hostname=excluded.hostname, username=excluded.username, installs=excluded.installs, seen_at=excluded.seen_at`,
-      org.id, machineId, text(body.hostname, 'nome da máquina', { max: 100 }), user.username, JSON.stringify(installs), Date.now());
+  route('POST', '/api/orgs/:slug/report', async ({ user, params, body }) => {
+    await saveMachine((await orgFor(user, params.slug)).org, user, body);
     return { ok: true };
   });
 
+  // Devolve um endereço temporário. O arquivo vai do GitHub direto para a máquina, sem passar por aqui.
+  route('GET', '/api/orgs/:slug/releases/:id/file', async ({ user, params }) => {
+    const ctx = await orgFor(user, params.slug);
+    const r = await db.get('SELECT * FROM releases WHERE id=?', params.id);
+    const app = r && offered(ctx)(r) && (await visibleApps(ctx, user)).find((a) => a.id === r.app_id);
+    if (!app) fail(404, 'Versão não encontrada.');
+    try {
+      return { url: await github.assetUrl(app.repo, r.asset_id) };
+    } catch (e) {
+      console.error(`GitHub (${app.name}):`, e.message);
+      fail(502, 'Não foi possível buscar o arquivo no GitHub. Tente de novo em instantes.');
+    }
+  });
+
   // ---------- administração ----------
-  route('POST', '/api/admin/orgs', ({ user, body }) => {
+  route('POST', '/api/admin/orgs', async ({ user, body }) => {
     if (!user.is_owner) fail(403, 'Só o dono do NextApps pode criar organizações.');
     const name = text(body.name, 'nome da organização', { max: 100 });
     const slug = slugify(name) || fail(400, 'Use um nome com letras ou números.');
-    if (db.get('SELECT 1 FROM orgs WHERE slug=?', slug)) fail(409, 'Já existe uma organização com esse nome.');
+    if (await db.get('SELECT 1 AS x FROM orgs WHERE slug=?', slug)) fail(409, 'Já existe uma organização com esse nome.');
     const id = db.id();
-    db.tx(() => {
-      db.run('INSERT INTO orgs VALUES (?,?,?)', id, slug, name);
-      db.run(`INSERT INTO memberships VALUES (?,?,'admin',0)`, id, user.id);
+    await db.tx(async (tx) => {
+      await tx.run('INSERT INTO orgs VALUES (?,?,?)', id, slug, name);
+      await tx.run(`INSERT INTO memberships VALUES (?,?,'admin',0)`, id, user.id);
     });
     return { id, slug, name };
   });
 
-  route('GET', '/api/admin/orgs/:slug', ({ user, params }) => {
-    const org = adminOrg(user, params.slug);
+  route('GET', '/api/admin/orgs/:slug', async ({ user, params }) => {
+    const org = await adminOrg(user, params.slug);
+    const idsBy = (rows, key) => (id) => rows.filter((r) => r[key] === id).map((r) => r.group_id);
+    const groups = await db.all('SELECT id, name FROM groups WHERE org_id=? ORDER BY name', org.id);
+    const groupsOfUser = idsBy(await db.all('SELECT x.* FROM group_users x JOIN groups g ON g.id=x.group_id WHERE g.org_id=?', org.id), 'user_id');
+    const groupsOfApp = idsBy(await db.all('SELECT x.* FROM app_groups x JOIN groups g ON g.id=x.group_id WHERE g.org_id=?', org.id), 'app_id');
+    const releases = await releasesByApp(org);
+    const members = await db.all(`SELECT u.id, u.username, u.name, u.is_owner, m.role, m.beta FROM memberships m
+                                  JOIN users u ON u.id=m.user_id WHERE m.org_id=? ORDER BY u.name`, org.id);
     return {
-      org,
-      groups: db.all('SELECT id, name FROM groups WHERE org_id=? ORDER BY name', org.id),
-      members: db.all(`SELECT u.id, u.username, u.name, u.is_owner, m.role, m.beta FROM memberships m
-                       JOIN users u ON u.id=m.user_id WHERE m.org_id=? ORDER BY u.name`, org.id)
-        .map((m) => ({
-          id: m.id, username: m.username, name: m.name, isOwner: Boolean(m.is_owner), role: m.role, beta: Boolean(m.beta),
-          groupIds: db.all(`SELECT gu.group_id FROM group_users gu JOIN groups g ON g.id=gu.group_id
-                            WHERE gu.user_id=? AND g.org_id=?`, m.id, org.id).map((g) => g.group_id),
-        })),
-      apps: db.all('SELECT * FROM apps WHERE org_id=? ORDER BY category, name', org.id).map((a) => ({
-        id: a.id, name: a.name, description: a.description, category: a.category, url: a.url, policy: a.policy, icon: a.icon,
-        groupIds: db.all('SELECT group_id FROM app_groups WHERE app_id=?', a.id).map((g) => g.group_id),
-        releases: db.all('SELECT * FROM releases WHERE app_id=?', a.id)
-          .sort((x, y) => compareVersions(y.version, x.version))
-          .map((r) => ({ ...releaseView(r), active: Boolean(r.active) })),
+      org, groups,
+      members: members.map((m) => ({
+        id: m.id, username: m.username, name: m.name, isOwner: Boolean(m.is_owner), role: m.role, beta: Boolean(m.beta), groupIds: groupsOfUser(m.id),
       })),
-      machines: db.all('SELECT * FROM machines WHERE org_id=? ORDER BY hostname', org.id)
+      apps: (await db.all('SELECT * FROM apps WHERE org_id=? ORDER BY category, name', org.id)).map((a) => ({
+        id: a.id, name: a.name, description: a.description, category: a.category, url: a.url, policy: a.policy, icon: a.icon,
+        repo: a.repo, asset: a.asset, entry: a.entry, syncedAt: a.synced_at, syncError: a.sync_error, groupIds: groupsOfApp(a.id),
+        releases: (releases.get(a.id) ?? []).map((r) => ({ ...releaseView(r), active: Boolean(r.active) })),
+      })),
+      machines: (await db.all('SELECT * FROM machines WHERE org_id=? ORDER BY hostname', org.id))
         .map((m) => ({ hostname: m.hostname, username: m.username, seenAt: m.seen_at, installs: JSON.parse(m.installs) })),
     };
   });
+  route('POST', '/api/admin/orgs/:slug/sync', async ({ user, params }) => {
+    await syncOrg(await adminOrg(user, params.slug), true);
+    return { ok: true };
+  });
 
-  route('POST', '/api/admin/orgs/:slug/groups', ({ user, params, body }) => {
-    const org = adminOrg(user, params.slug);
+  route('POST', '/api/admin/orgs/:slug/groups', async ({ user, params, body }) => {
+    const org = await adminOrg(user, params.slug);
     const name = text(body.name, 'nome do grupo', { max: 60 });
-    if (db.get('SELECT 1 FROM groups WHERE org_id=? AND name=?', org.id, name)) fail(409, 'Já existe um grupo com esse nome.');
+    if (await db.get('SELECT 1 AS x FROM groups WHERE org_id=? AND name=?', org.id, name)) fail(409, 'Já existe um grupo com esse nome.');
     const id = db.id();
-    db.run('INSERT INTO groups VALUES (?,?,?)', id, org.id, name);
+    await db.run('INSERT INTO groups VALUES (?,?,?)', id, org.id, name);
     return { id, name };
   });
-  route('DELETE', '/api/admin/orgs/:slug/groups/:id', ({ user, params }) => {
-    const group = orgItem('groups', adminOrg(user, params.slug), params.id, 'Grupo');
+  route('DELETE', '/api/admin/orgs/:slug/groups/:id', async ({ user, params }) => {
+    const group = await orgItem('groups', await adminOrg(user, params.slug), params.id, 'Grupo');
     // App sem grupo é visível para todos: excluir o grupo abriria o acesso sem querer.
-    if (db.get('SELECT 1 FROM app_groups WHERE group_id=?', group.id)) fail(409, 'Há apps restritos a este grupo. Mude o acesso deles antes de excluir.');
-    db.run('DELETE FROM groups WHERE id=?', group.id);
+    if (await db.get('SELECT 1 AS x FROM app_groups WHERE group_id=?', group.id)) fail(409, 'Há apps restritos a este grupo. Mude o acesso deles antes de excluir.');
+    await db.run('DELETE FROM groups WHERE id=?', group.id);
     return { ok: true };
   });
 
   route('POST', '/api/admin/orgs/:slug/members', async ({ user, params, body }) => {
-    const org = adminOrg(user, params.slug);
+    const org = await adminOrg(user, params.slug);
     const name = username(body.username);
     const role = oneOf(body.role ?? 'member', ['admin', 'member'], 'papel');
-    const groupIds = checkGroups(org, body.groupIds ?? []);
-    const existing = db.get('SELECT * FROM users WHERE username=?', name);
-    if (existing && membership(org, existing)) fail(409, 'Essa pessoa já está na organização.');
+    const groupIds = await checkGroups(org, body.groupIds ?? []);
+    const existing = await db.get('SELECT * FROM users WHERE username=?', name);
+    if (existing && await membership(org, existing)) fail(409, 'Essa pessoa já está na organização.');
     if (existing && !user.is_owner) fail(409, 'Esse usuário já existe. Peça ao dono do NextApps para adicioná-lo.');
     const id = existing?.id ?? db.id();
     const hash = existing ? null : await hashPassword(password(body.password));
     const fullName = existing ? null : text(body.name, 'nome');
-    db.tx(() => {
-      if (!existing) db.run('INSERT INTO users VALUES (?,?,?,?,0)', id, name, fullName, hash);
-      db.run('INSERT INTO memberships VALUES (?,?,?,?)', org.id, id, role, body.beta ? 1 : 0);
-      setUserGroups(org, id, groupIds);
+    await db.tx(async (tx) => {
+      if (!existing) await tx.run('INSERT INTO users VALUES (?,?,?,?,0)', id, name, fullName, hash);
+      await tx.run('INSERT INTO memberships VALUES (?,?,?,?)', org.id, id, role, body.beta ? 1 : 0);
+      await setUserGroups(tx, org, id, groupIds);
     });
     return { id };
   });
 
   route('PATCH', '/api/admin/orgs/:slug/members/:id', async ({ user, params, body }) => {
-    const org = adminOrg(user, params.slug);
-    const target = db.get('SELECT * FROM users WHERE id=?', params.id);
-    const m = target && membership(org, target);
+    const org = await adminOrg(user, params.slug);
+    const target = await db.get('SELECT * FROM users WHERE id=?', params.id);
+    const m = target && await membership(org, target);
     if (!m) fail(404, 'Pessoa não encontrada.');
     const role = oneOf(body.role ?? m.role, ['admin', 'member'], 'papel');
     if (target.id === user.id && role !== m.role) fail(409, 'Você não pode mudar o seu próprio papel.');
-    const groupIds = body.groupIds === undefined ? null : checkGroups(org, body.groupIds);
+    const groupIds = body.groupIds === undefined ? null : await checkGroups(org, body.groupIds);
     let hash = null;
     if (body.password) {
       // Trocar a senha dá acesso a todas as organizações da pessoa.
-      const elsewhere = db.get('SELECT 1 FROM memberships WHERE user_id=? AND org_id<>?', target.id, org.id);
+      const elsewhere = await db.get('SELECT 1 AS x FROM memberships WHERE user_id=? AND org_id<>?', target.id, org.id);
       if (!user.is_owner && (target.is_owner || elsewhere)) fail(403, 'Só o dono do NextApps pode trocar a senha desta pessoa.');
       hash = await hashPassword(password(body.password));
     }
-    db.tx(() => {
-      db.run('UPDATE memberships SET role=?, beta=? WHERE org_id=? AND user_id=?', role, (body.beta ?? m.beta) ? 1 : 0, org.id, target.id);
-      if (groupIds) setUserGroups(org, target.id, groupIds);
+    await db.tx(async (tx) => {
+      await tx.run('UPDATE memberships SET role=?, beta=? WHERE org_id=? AND user_id=?', role, (body.beta ?? m.beta) ? 1 : 0, org.id, target.id);
+      if (groupIds) await setUserGroups(tx, org, target.id, groupIds);
       if (hash) {
-        db.run('UPDATE users SET password=? WHERE id=?', hash, target.id);
-        db.run('DELETE FROM sessions WHERE user_id=?', target.id);
+        await tx.run('UPDATE users SET password=? WHERE id=?', hash, target.id);
+        await tx.run('DELETE FROM sessions WHERE user_id=?', target.id);
       }
     });
     return { ok: true };
   });
 
-  route('DELETE', '/api/admin/orgs/:slug/members/:id', ({ user, params }) => {
-    const org = adminOrg(user, params.slug);
+  route('DELETE', '/api/admin/orgs/:slug/members/:id', async ({ user, params }) => {
+    const org = await adminOrg(user, params.slug);
     if (params.id === user.id) fail(409, 'Você não pode remover a si mesmo.');
-    db.tx(() => {
-      setUserGroups(org, params.id, []);
-      db.run('DELETE FROM memberships WHERE org_id=? AND user_id=?', org.id, params.id);
+    await db.tx(async (tx) => {
+      await setUserGroups(tx, org, params.id, []);
+      await tx.run('DELETE FROM memberships WHERE org_id=? AND user_id=?', org.id, params.id);
     });
     return { ok: true };
   });
 
-  const appFields = (org, body, current = {}) => ({
-    name: text(body.name ?? current.name, 'nome do app', { max: 80 }),
-    description: text(body.description ?? current.description ?? '', 'descrição', { min: 0, max: 500 }),
-    category: text(body.category ?? current.category ?? '', 'categoria', { min: 0, max: 60 }),
-    url: webUrl(body.url ?? current.url ?? ''),
-    policy: oneOf(body.policy ?? current.policy ?? 'ask', ['ask', 'auto'], 'atualização'),
-    icon: iconData(body.icon ?? current.icon ?? ''),
-    groupIds: body.groupIds === undefined ? null : checkGroups(org, body.groupIds),
-  });
-  const nameTaken = (org, name, id = '') => {
-    if (db.get('SELECT 1 FROM apps WHERE org_id=? AND name=? AND id<>?', org.id, name, id)) fail(409, 'Já existe um app com esse nome.');
-  };
-  route('POST', '/api/admin/orgs/:slug/apps', ({ user, params, body }) => {
-    const org = adminOrg(user, params.slug);
-    const f = appFields(org, body);
-    nameTaken(org, f.name);
+  async function appFields(user, org, body, current = {}) {
+    const f = {
+      name: text(body.name ?? current.name, 'nome do app', { max: 80 }),
+      description: text(body.description ?? current.description ?? '', 'descrição', { min: 0, max: 500 }),
+      category: text(body.category ?? current.category ?? '', 'categoria', { min: 0, max: 60 }),
+      url: webUrl(body.url ?? current.url ?? ''),
+      policy: oneOf(body.policy ?? current.policy ?? 'ask', ['ask', 'auto'], 'atualização'),
+      icon: iconData(body.icon ?? current.icon ?? ''),
+      repo: repoName(body.repo ?? current.repo ?? ''),
+      asset: text(body.asset ?? current.asset ?? '', 'nome do arquivo', { min: 0, max: 100 }),
+      entry: (body.entry ?? current.entry) ? safeRelativePath(body.entry ?? current.entry, 'arquivo que abre o app dentro do .zip') : '',
+      groupIds: body.groupIds === undefined ? null : await checkGroups(org, body.groupIds),
+    };
+    if (f.url && f.repo) fail(400, 'Preencha o link ou o repositório, não os dois.');
+    // A chave do GitHub é uma só para todas as organizações: outro administrador poderia ler um repositório alheio.
+    if (f.repo !== (current.repo ?? '') && !user.is_owner) fail(403, 'Só o dono do NextApps pode ligar um app a um repositório.');
+    if (await db.get('SELECT 1 AS x FROM apps WHERE org_id=? AND name=? AND id<>?', org.id, f.name, current.id ?? '')) fail(409, 'Já existe um app com esse nome.');
+    return f;
+  }
+  route('POST', '/api/admin/orgs/:slug/apps', async ({ user, params, body }) => {
+    const org = await adminOrg(user, params.slug);
+    const f = await appFields(user, org, body);
     const id = db.id();
-    db.tx(() => {
-      db.run('INSERT INTO apps VALUES (?,?,?,?,?,?,?,?)', id, org.id, f.name, f.description, f.category, f.url, f.policy, f.icon);
-      setAppGroups(id, f.groupIds ?? []);
+    await db.tx(async (tx) => {
+      await tx.run('INSERT INTO apps (id,org_id,name,description,category,url,policy,icon,repo,asset,entry) VALUES (?,?,?,?,?,?,?,?,?,?,?)',
+        id, org.id, f.name, f.description, f.category, f.url, f.policy, f.icon, f.repo, f.asset, f.entry);
+      await setAppGroups(tx, id, f.groupIds ?? []);
     });
-    return { id };
+    return { id, syncError: await syncNow(id) };
   });
-  route('PATCH', '/api/admin/orgs/:slug/apps/:id', ({ user, params, body }) => {
-    const org = adminOrg(user, params.slug);
-    const app = orgItem('apps', org, params.id, 'App');
-    const f = appFields(org, body, app);
-    nameTaken(org, f.name, app.id);
-    db.tx(() => {
-      db.run('UPDATE apps SET name=?, description=?, category=?, url=?, policy=?, icon=? WHERE id=?', f.name, f.description, f.category, f.url, f.policy, f.icon, app.id);
-      if (f.groupIds) setAppGroups(app.id, f.groupIds);
+  route('PATCH', '/api/admin/orgs/:slug/apps/:id', async ({ user, params, body }) => {
+    const org = await adminOrg(user, params.slug);
+    const app = await orgItem('apps', org, params.id, 'App');
+    const f = await appFields(user, org, body, app);
+    const moved = f.repo !== app.repo;
+    const reread = moved || f.asset !== app.asset || f.entry !== app.entry;
+    await db.tx(async (tx) => {
+      await tx.run('UPDATE apps SET name=?, description=?, category=?, url=?, policy=?, icon=?, repo=?, asset=?, entry=? WHERE id=?',
+        f.name, f.description, f.category, f.url, f.policy, f.icon, f.repo, f.asset, f.entry, app.id);
+      if (f.groupIds) await setAppGroups(tx, app.id, f.groupIds);
+      if (reread) await tx.run(`UPDATE apps SET etag='', sync_error='' WHERE id=?`, app.id);
+      if (moved) await tx.run('DELETE FROM releases WHERE app_id=?', app.id);
     });
+    return { ok: true, syncError: reread ? await syncNow(app.id) : '' };
+  });
+  route('DELETE', '/api/admin/orgs/:slug/apps/:id', async ({ user, params }) => {
+    const app = await orgItem('apps', await adminOrg(user, params.slug), params.id, 'App');
+    await db.run('DELETE FROM apps WHERE id=?', app.id);
     return { ok: true };
   });
-  route('DELETE', '/api/admin/orgs/:slug/apps/:id', ({ user, params }) => {
-    const app = orgItem('apps', adminOrg(user, params.slug), params.id, 'App');
-    const hashes = db.all('SELECT DISTINCT sha256 FROM releases WHERE app_id=?', app.id);
-    db.run('DELETE FROM apps WHERE id=?', app.id);
-    for (const { sha256 } of hashes) {
-      if (!db.get('SELECT 1 FROM releases WHERE sha256=?', sha256)) fs.rmSync(path.join(filesDir, sha256), { force: true });
-    }
-    return { ok: true };
-  });
 
-  // O corpo é o próprio arquivo, gravado em disco enquanto chega.
-  route('POST', '/api/admin/orgs/:slug/apps/:id/releases', async ({ user, params, query, req }) => {
-    const app = orgItem('apps', adminOrg(user, params.slug), params.id, 'App');
-    const version = text(query.get('version'), 'versão');
-    if (!VERSION_RE.test(version)) fail(400, 'Use uma versão como 1.0.0.');
-    const channel = oneOf(query.get('channel') ?? 'stable', ['stable', 'beta'], 'canal');
-    const notes = text(query.get('notes') ?? '', 'novidades', { min: 0, max: 2000 });
-    const fileName = safeRelativePath(query.get('fileName'), 'nome do arquivo');
-    if (fileName.includes('/') || !/\.(exe|zip)$/i.test(fileName)) fail(400, 'Envie um arquivo .exe ou .zip.');
-    const entry = /\.exe$/i.test(fileName) ? fileName : safeRelativePath(query.get('entry'), 'arquivo que abre o app dentro do .zip');
-    const exists = () => db.get('SELECT 1 FROM releases WHERE app_id=? AND version=?', app.id, version);
-    if (exists()) fail(409, `A versão ${version} já existe.`);
-    if (Number(req.headers['content-length'] ?? 0) > maxUpload) fail(413, 'Arquivo grande demais.');
-
-    const tmp = path.join(tmpDir, db.id());
-    const hash = createHash('sha256');
-    let size = 0;
-    let magic = Buffer.alloc(0);
-    try {
-      await pipeline(req, new Transform({
-        transform(chunk, _enc, cb) {
-          size += chunk.length;
-          if (size > maxUpload) return cb(new HttpError(413, 'Arquivo grande demais.'));
-          if (magic.length < 2) magic = Buffer.concat([magic, chunk.subarray(0, 2)]).subarray(0, 2);
-          hash.update(chunk);
-          cb(null, chunk);
-        },
-      }), fs.createWriteStream(tmp));
-      if (magic.toString('latin1') !== (/\.exe$/i.test(fileName) ? 'MZ' : 'PK')) fail(400, 'O conteúdo do arquivo não é um .exe ou .zip válido.');
-      if (exists()) fail(409, `A versão ${version} já existe.`);
-      const sha256 = hash.digest('hex');
-      const id = db.id();
-      const dest = path.join(filesDir, sha256);
-      if (!fs.existsSync(dest)) fs.renameSync(tmp, dest);
-      db.run('INSERT INTO releases VALUES (?,?,?,?,?,?,?,?,?,1,?)', id, app.id, version, channel, notes, fileName, entry, sha256, size, Date.now());
-      return { id, version, sha256, size };
-    } finally {
-      fs.rmSync(tmp, { force: true });
-    }
-  }, { rawBody: true });
-
-  route('PATCH', '/api/admin/orgs/:slug/releases/:id', ({ user, params, body }) => {
-    const org = adminOrg(user, params.slug);
-    const r = db.get('SELECT r.* FROM releases r JOIN apps a ON a.id=r.app_id WHERE r.id=? AND a.org_id=?', params.id, org.id);
+  // Retirar uma versão vale só no NextApps: a release continua no GitHub.
+  route('PATCH', '/api/admin/orgs/:slug/releases/:id', async ({ user, params, body }) => {
+    const org = await adminOrg(user, params.slug);
+    const r = await db.get('SELECT r.* FROM releases r JOIN apps a ON a.id=r.app_id WHERE r.id=? AND a.org_id=?', params.id, org.id);
     if (!r) fail(404, 'Versão não encontrada.');
-    db.run('UPDATE releases SET active=?, channel=? WHERE id=?',
-      (body.active ?? r.active) ? 1 : 0, oneOf(body.channel ?? r.channel, ['stable', 'beta'], 'canal'), r.id);
+    await db.run('UPDATE releases SET active=? WHERE id=?', body.active ? 1 : 0, r.id);
     return { ok: true };
   });
 
   // ---------- http ----------
-  async function readJson(req) {
-    const chunks = [];
-    let size = 0;
-    for await (const c of req) {
-      size += c.length;
-      if (size > 1024 * 1024) fail(413, 'Requisição grande demais.');
-      chunks.push(c);
-    }
-    if (!size) return {};
+  async function readJson(request) {
+    const raw = await request.text();
+    if (raw.length > 1024 * 1024) fail(413, 'Requisição grande demais.');
+    if (!raw) return {};
     let body;
     try {
-      body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+      body = JSON.parse(raw);
     } catch {
       fail(400, 'JSON inválido.');
     }
     return body && typeof body === 'object' && !Array.isArray(body) ? body : fail(400, 'JSON inválido.');
   }
 
-  async function handle(req, res) {
-    res.setHeader('x-content-type-options', 'nosniff');
-    res.setHeader('cache-control', 'no-store');
-    res.setHeader('content-security-policy', "default-src 'self'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'");
-    const url = new URL(req.url, 'http://x');
-    if (req.method === 'GET' && Object.hasOwn(STATIC, url.pathname)) {
-      const [file, type] = STATIC[url.pathname];
-      res.writeHead(200, { 'content-type': type });
-      return res.end(fs.readFileSync(path.join(PUBLIC_DIR, file)));
-    }
+  async function handle(request, ip) {
+    const { pathname } = new URL(request.url);
     for (const r of routes) {
-      const match = r.method === req.method && r.re.exec(url.pathname);
+      const match = r.method === request.method && r.re.exec(pathname);
       if (!match) continue;
-      const ctx = { req, res, params: match.groups ?? {}, query: url.searchParams, ip: req.socket.remoteAddress };
+      const ctx = { params: match.groups ?? {}, ip };
       if (!r.open) {
-        const token = /^Bearer (.+)$/.exec(req.headers.authorization ?? '')?.[1];
+        const token = /^Bearer (.+)$/.exec(request.headers.get('authorization') ?? '')?.[1];
         ctx.tokenHash = token && hashToken(token);
-        ctx.user = token && db.get(`SELECT u.* FROM sessions s JOIN users u ON u.id=s.user_id
-                                    WHERE s.token_hash=? AND s.expires_at>?`, ctx.tokenHash, Date.now());
+        ctx.user = token && await db.get(`SELECT u.* FROM sessions s JOIN users u ON u.id=s.user_id
+                                          WHERE s.token_hash=? AND s.expires_at>?`, ctx.tokenHash, Date.now());
         if (!ctx.user) fail(401, 'Entre de novo para continuar.');
       }
-      if (!r.rawBody && req.method !== 'GET') ctx.body = await readJson(req);
-      const out = await r.handler(ctx);
-      if (!res.headersSent) {
-        res.writeHead(200, { 'content-type': 'application/json; charset=utf-8' });
-        res.end(JSON.stringify(out));
-      }
-      return;
+      if (request.method !== 'GET') ctx.body = await readJson(request);
+      return r.handler(ctx);
     }
-    fail(404, 'Não encontrado.');
+    return fail(404, 'Não encontrado.');
   }
 
-  const server = http.createServer((req, res) => {
-    handle(req, res).catch((err) => {
-      if (res.headersSent || res.destroyed) return res.destroy();
+  // Requisição e resposta no padrão da web: o mesmo código atende na Vercel e no servidor local.
+  return async function fetchHandler(request, ip = '') {
+    const headers = { 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' };
+    try {
+      return Response.json(await handle(request, ip), { headers });
+    } catch (err) {
       if (!err.status) console.error(err);
-      res.writeHead(err.status ?? 500, { 'content-type': 'application/json; charset=utf-8', connection: 'close' });
-      res.end(JSON.stringify({ error: err.status ? err.message : 'Erro interno do servidor.' }));
-    });
-  });
-  server.requestTimeout = 3600_000; // envios grandes em rede lenta
-
-  return {
-    server,
-    get setupCode() { return setupCode; },
-    close: () => new Promise((resolve) => {
-      server.close(() => { db.close(); resolve(); });
-      server.closeAllConnections();
-    }),
+      return Response.json({ error: err.status ? err.message : 'Erro interno do servidor.' }, { status: err.status ?? 500, headers });
+    }
   };
 }

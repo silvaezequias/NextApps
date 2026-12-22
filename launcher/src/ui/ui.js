@@ -63,7 +63,7 @@ function login() {
     },
   },
   h('div', {}, h('h1', {}, 'NextApps'), h('p', { class: 'muted' }, 'Entre para ver os apps da sua organização.')),
-  field('Servidor', { name: 'server', value: view.server ?? '', placeholder: '192.168.0.10:4600' }),
+  field('Servidor', { name: 'server', value: view.server ?? '', placeholder: 'nextapps.vercel.app' }),
   field('Usuário', { name: 'username', value: view.username ?? '', autocomplete: 'username' }),
   field('Senha', { name: 'password', type: 'password', autocomplete: 'current-password' }),
   button, error);
@@ -182,7 +182,8 @@ function checkedText() {
   if (view.offline) return 'Sem conexão com o servidor';
   if (!view.checkedAt) return 'Verificando…';
   const min = Math.floor((Date.now() - view.checkedAt) / 60000);
-  return min < 1 ? 'Verificado agora' : `Verificado há ${min} min`;
+  const when = min < 1 ? 'agora' : min < 60 ? `há ${min} min` : `há ${Math.floor(min / 60)} h`;
+  return `Verificado ${when} · automático a cada 8 h`;
 }
 
 function shell() {
@@ -201,7 +202,12 @@ function shell() {
         h('select', { ariaLabel: 'Ordenar', onchange: (e) => setPref('sort', e.target.value) },
           [['name', 'Nome'], ['category', 'Categoria'], ['recent', 'Mais recentes']].map(([v, t]) => h('option', { value: v, selected: v === prefs.sort }, t))),
         h('div', { class: 'segment' }, toggle('grid', 'Ver em grade'), toggle('table', 'Ver em tabela')),
-        iconButton('refresh', 'Procurar atualizações', () => call('refresh')))),
+        iconButton('refresh', 'Verificar atualizações agora', async (e) => {
+          const button = e.currentTarget;
+          button.disabled = true;
+          if (!(await call('refresh'))) notify(view.offline ? 'Sem conexão com o servidor.' : view.apps.some((a) => a.update) ? 'Há atualizações disponíveis.' : 'Tudo atualizado.');
+          button.disabled = false;
+        }))),
     view.offline && h('p', { class: 'notice' }, 'Sem conexão com o servidor. Os apps instalados continuam funcionando.'),
     list,
     h('footer', { class: 'status' }, h('span', { id: 'checked' }, checkedText()), h('span', {}, view.server.replace(/^https?:\/\//, ''))));

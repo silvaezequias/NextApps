@@ -3,7 +3,8 @@ import path from 'node:path';
 import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, net, safeStorage, shell, Tray } from 'electron';
 import { Launcher } from './core.js';
 
-const CHECK_EVERY = 10 * 60_000;
+// Só olha o relógio: quem decide se já é hora de consultar o servidor é core.due.
+const TICK = 15 * 60_000;
 // Pasta local (não a de perfil móvel): os apps podem ser grandes.
 const root = process.env.NEXTAPPS_HOME ?? path.join(process.env.LOCALAPPDATA ?? app.getPath('appData'), 'NextApps', 'data');
 app.setPath('userData', path.join(root, 'electron'));
@@ -65,7 +66,7 @@ const actions = {
   login: (data) => core.login(data),
   logout: () => core.logout(),
   selectOrg: (slug) => core.selectOrg(slug),
-  refresh: async () => { await core.refresh(); await core.autoUpdate(actions.install); },
+  refresh: async () => { await core.refresh({ force: true }); await core.autoUpdate(actions.install); },
   install: (id, version) => changeVersion(id, () => core.installApp(id, version)),
   rollback: (id) => changeVersion(id, () => core.rollback(id)),
   uninstall: async (id) => {
@@ -107,11 +108,12 @@ ipcMain.handle('call', async (_e, action, ...args) => {
   return { error, view: core.view() };
 });
 
-async function check() {
+async function check({ force = false } = {}) {
+  if (!force && !core.due) return;
   try {
-    await core.refresh();
+    await core.refresh({ force });
     await core.autoUpdate(actions.install);
-  } catch { /* tenta de novo no próximo ciclo */ }
+  } catch { /* core.due diz quando tentar de novo */ }
   pushView();
 }
 
@@ -155,12 +157,12 @@ else {
     tray.setToolTip('NextApps');
     tray.setContextMenu(Menu.buildFromTemplate([
       { label: 'Abrir NextApps', click: show },
-      { label: 'Procurar atualizações', click: check },
+      { label: 'Procurar atualizações', click: () => check({ force: true }) },
       { type: 'separator' },
       { label: 'Sair', click: () => app.quit() },
     ]));
     tray.on('click', show);
     check();
-    setInterval(check, CHECK_EVERY);
+    setInterval(check, TICK);
   });
 }
