@@ -14,7 +14,7 @@ test('compara versões por número, não por texto', () => {
 test('configuração inicial cria a organização uma única vez', async (t) => {
   const s = await startServer(t);
   assert.equal(s.setup.data.orgs[0].name, 'Magistral Prime Fórmulas');
-  assert.equal((await s.overview()).apps.length, 22);
+  assert.equal((await s.overview()).apps.length, 14);
   assert.equal((await s.call(null, 'POST', '/api/setup', { code: '', username: 'x', name: 'x', password: '12345678' })).status, 409);
 });
 
@@ -103,7 +103,7 @@ test('todo app inicial tem logo, e só imagens são aceitas', async (t) => {
   const s = await startServer(t);
   const { apps } = await s.overview();
   assert.ok(apps.every((a) => a.icon.startsWith('data:image/svg+xml;base64,')));
-  assert.equal(new Set(apps.map((a) => a.icon)).size, 22);
+  assert.equal(new Set(apps.map((a) => a.icon)).size, 14);
   assert.equal((await s.admin('PATCH', `/apps/${apps[0].id}`, { icon: 'data:text/html;base64,AAAA' })).status, 400);
   assert.equal((await s.admin('PATCH', `/apps/${apps[0].id}`, { icon: 'data:image/png;base64,AAAA' })).status, 200);
 });

@@ -7,7 +7,7 @@ Preto, branco e cinzas neutros. Nenhuma outra cor: o destaque vem de peso, taman
 - **Botões:** a ação principal é preta e cheia, as outras são cinza. Ações que apagam algo têm contorno preto.
 - **Campos:** fundo cinza sem borda, com borda preta ao focar.
 - **Estados:** sempre escritos ("Retirada", "Atualizar"), porque não há cor para indicá-los.
-- **Logos:** estilo flat, com formas sólidas em branco e cinza sobre quadrado preto, sem contorno, em grade de 64. Os 22 iniciais estão em `icons/` e são gerados por `make-icons.mjs`.
+- **Logos:** estilo flat, com formas sólidas em branco e cinza sobre quadrado preto, sem contorno, em grade de 64. Os 14 iniciais estão em `icons/` e são gerados por `make-icons.mjs`.
 - **Cantos:** 8px em botões e campos, 12px em janelas.
 
 ## Usar em outro app

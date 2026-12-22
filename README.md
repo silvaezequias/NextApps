@@ -112,10 +112,8 @@ Levantamento dos projetos já desenvolvidos ou em andamento para a empresa. Algu
 | **ConnectPrime** | Rastreamento e bloqueio de sites na rede da empresa. |
 | **Gerenciamento centralizado (Acessos)** | Painel central dos dispositivos da empresa e das contas conectadas em cada um. |
 | **Gerenciador de impressoras em rede** | Instalação e gestão das impressoras da rede. |
-| **Gerenciador de senhas com admin** | Cofre de senhas com painel de administração e extensão de navegador. |
 | **Acesso Remoto FCerta** | Acesso remoto ao sistema FCerta. |
-| **Copiar AnyDesk** | Extensão para copiar IDs do AnyDesk recebidos em mensagens e fotos. |
-| **Integração VoIP / MicroSIP** | Ferramentas de telefonia VoIP com o MicroSIP. |
+| **PrimePhone** | Telefonia da empresa. Substitui a integração VoIP com o MicroSIP. |
 | **Configuração do Windows Server** | Scripts e ferramentas do servidor com usuários centralizados. |
 
 #### Inventário e equipamentos
@@ -130,7 +128,6 @@ Levantamento dos projetos já desenvolvidos ou em andamento para a empresa. Algu
 
 | App | Descrição |
 |---|---|
-| **Visualizador de câmeras Intelbras** | Aplicação leve para ver as câmeras. |
 | **Conversor DAV para MP4** | Converte gravações `.dav` das câmeras para `.mp4` pelo menu de contexto do Windows. |
 
 #### Administrativo e operação
@@ -138,13 +135,8 @@ Levantamento dos projetos já desenvolvidos ou em andamento para a empresa. Algu
 | App | Descrição |
 |---|---|
 | **Gerador de recibos** | Geração automática de recibos com empresa, CNPJ e valor por extenso. |
-| **Servidor de comprovantes** | Painel de gerenciamento dos comprovantes. |
 | **Prime Cadastro** | Sistema de cadastro da empresa. |
 | **Prime Visita** | Sistema de visitas. |
-| **PDF para Excel** | Converte relatórios em PDF para planilhas com filtros. |
-| **Organizador de planilhas** | Organiza planilhas por categoria. |
-| **Categorização de chats do WhatsApp** | Extensão que organiza as conversas do WhatsApp Web por categoria. |
-| **Ferramentas legadas** | Ferramentas antigas da empresa em análise para migração. |
 
 ---
 
