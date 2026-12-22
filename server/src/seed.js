@@ -14,7 +14,6 @@ export const SEED_RESTRICTED_CATEGORY = TI;
 export const SEED_APPS = [
   [TI, 'Prime Help', 'Aplicativo de suporte da empresa.'],
   [TI, 'ConnectPrime', 'Rastreamento e bloqueio de sites na rede da empresa.'],
-  [TI, 'Acessos', 'Painel central dos dispositivos e das contas conectadas em cada um.'],
   [TI, 'Gerenciador de impressoras', 'Instalação e gestão das impressoras da rede.'],
   [TI, 'Acesso Remoto FCerta', 'Acesso remoto ao sistema FCerta.'],
   [TI, 'PrimePhone', 'Telefonia da empresa.'],

@@ -14,7 +14,6 @@ const shape = (c, d) => `<path d="${d}" fill="${c}"/>`;
 const icons = {
   'prime-help': [rect(G, 28, 26, 26, 22, 8), rect(K, 7, 9, 40, 32, 11), rect(W, 10, 12, 34, 26, 8), shape(W, 'M16 34v14l14-12z'), rect(K, 24.5, 18, 5, 14, 1), rect(K, 20, 22.5, 14, 5, 1)],
   connectprime: [shape(W, 'M32 9L12 16v15c0 12 9 19 20 24z'), shape(G, 'M32 9l20 7v15c0 12-9 19-20 24z'), rect(K, 21, 27, 22, 7, 3.5)],
-  acessos: [rect(W, 11, 11, 19, 19, 5), rect(G, 34, 11, 19, 19, 5), rect(G, 11, 34, 19, 19, 5), circle(W, 43.5, 43.5, 9.5)],
   'gerenciador-de-impressoras': [rect(G, 19, 9, 26, 18, 4), rect(W, 9, 21, 46, 24, 7), rect(K, 16, 34, 32, 14, 3), rect(G, 19, 37, 26, 18, 4), circle(K, 47, 28, 2.5)],
   'acesso-remoto-fcerta': [rect(W, 9, 11, 46, 32, 7), rect(G, 20, 47, 24, 6, 3), shape(K, 'M25 18l17 8.5-7.5 2.5-3 7.5z')],
   primephone: [rect(G, 9, 25, 6, 14, 3), rect(W, 19, 18, 6, 28, 3), rect(W, 29, 11, 6, 42, 3), rect(W, 39, 20, 6, 24, 3), rect(G, 49, 26, 6, 12, 3)],

@@ -110,7 +110,6 @@ Levantamento dos projetos já desenvolvidos ou em andamento para a empresa. Algu
 |---|---|
 | **Prime Help** | Aplicativo de suporte da empresa. |
 | **ConnectPrime** | Rastreamento e bloqueio de sites na rede da empresa. |
-| **Gerenciamento centralizado (Acessos)** | Painel central dos dispositivos da empresa e das contas conectadas em cada um. |
 | **Gerenciador de impressoras em rede** | Instalação e gestão das impressoras da rede. |
 | **Acesso Remoto FCerta** | Acesso remoto ao sistema FCerta. |
 | **PrimePhone** | Telefonia da empresa. Substitui a integração VoIP com o MicroSIP. |
