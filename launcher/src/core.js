@@ -13,6 +13,7 @@ import { promisify } from 'node:util';
 import { pipeline } from 'node:stream/promises';
 import { Readable, Transform } from 'node:stream';
 import { compareVersions, VERSION_RE } from './version.js';
+import { findProgram, installedPrograms, programVersion, runProgram, splitCommand } from './windows.js';
 
 const run = promisify(execFile);
 // Consulta o servidor no máximo 3 vezes por dia. Fora disso, vale o catálogo guardado ou o botão de verificar.
@@ -67,14 +68,15 @@ export function updateFor(install, releases) {
   const latest = releases[0];
   if (!install || !latest || latest.version === install.version) return null;
   // A versão instalada foi retirada pelo administrador: vai para a melhor disponível, mesmo que seja anterior.
-  if (!releases.some((r) => r.version === install.version)) return latest;
+  // Não vale para o que foi instalado por fora, que pode ser mais novo que o catálogo.
+  if (!install.external && !releases.some((r) => r.version === install.version)) return latest;
   if (latest.version === install.skip) return null; // o usuário voltou desta versão de propósito
   return compareVersions(latest.version, install.version) > 0 ? latest : null;
 }
 
 export class Launcher {
-  constructor({ root, fetch = globalThis.fetch, protect = (s) => s, unprotect = (s) => s, onProgress = () => {} }) {
-    Object.assign(this, { root, fetch, protect, unprotect, onProgress });
+  constructor({ root, fetch = globalThis.fetch, protect = (s) => s, unprotect = (s) => s, onProgress = () => {}, programs = installedPrograms }) {
+    Object.assign(this, { root, fetch, protect, unprotect, onProgress, programs });
     this.appsDir = path.join(root, 'apps');
     this.tmpDir = path.join(root, 'tmp');
     fs.rmSync(this.tmpDir, { recursive: true, force: true });
@@ -186,6 +188,7 @@ export class Launcher {
       this.offline = false;
       this.config.checkedAt = Date.now();
       this.scheduleCheck(CHECK_EVERY);
+      if (await this.syncInstalled()) await this.report();
     } catch (e) {
       if (this.token) this.scheduleCheck(e.unreachable ? RETRY_OFFLINE : RETRY_ERROR);
       if (!e.offline) throw e;
@@ -249,7 +252,6 @@ export class Launcher {
     const app = this.catalogApp(appId);
     assertApp(app);
     const key = this.key(appId);
-    const org = this.org;
     const release = version ? app.releases.find((r) => r.version === version) : app.releases[0];
     if (!release || !VERSION_RE.test(release.version)) throw new Error('Versão não encontrada.');
     await this.exclusive(key, async () => {
@@ -262,6 +264,7 @@ export class Launcher {
         this.onProgress({ appId, stage: 'download', percent: 0 });
         await this.download(release, file, (percent) => this.onProgress({ appId, stage: 'download', percent }));
         this.onProgress({ appId, stage: 'install', percent: 100 });
+        if (app.kind === 'installer') return await this.runInstaller(app, release, file, key);
         fs.mkdirSync(staging);
         if (/\.zip$/i.test(release.fileName)) {
           // tar.exe do Windows abre .zip e recusa caminhos que saem da pasta.
@@ -277,9 +280,8 @@ export class Launcher {
         fs.mkdirSync(path.dirname(target), { recursive: true });
         await renameRetry(staging, target);
         this.state.installs[key] = {
-          orgId: org.id, appId, name: app.name, description: app.description, category: app.category, icon: app.icon,
-          version: release.version, entry: release.entry,
-          previous: current ? { version: current.version, entry: current.entry } : null,
+          ...this.describe(app), version: release.version, entry: release.entry,
+          previous: current && current.kind !== 'installer' ? { version: current.version, entry: current.entry } : null,
           // Escolheu uma versão antiga: não insistir na mais nova.
           skip: release === app.releases[0] ? null : app.releases[0].version,
         };
@@ -291,6 +293,85 @@ export class Launcher {
       this.cleanup(key);
     });
     await this.report();
+  }
+
+  describe(app) {
+    return { orgId: this.org.id, appId: app.id, name: app.name, description: app.description, category: app.category, icon: app.icon };
+  }
+
+  // ---------- programas com instalador ----------
+  // Repete a consulta porque alguns instaladores terminam antes de o Windows registrar a mudança.
+  async waitProgram(product, ready, seconds) {
+    for (let n = 0; ; n++) {
+      const program = findProgram(await this.programs(), product);
+      if (ready(program) || n >= seconds) return program;
+      await new Promise((r) => setTimeout(r, 1000));
+    }
+  }
+  async runInstaller(app, release, file, key) {
+    const setup = `${file}.exe`;
+    fs.renameSync(file, setup);
+    const before = findProgram(await this.programs(), app.product);
+    try {
+      const code = await runProgram(setup, app.installArgs);
+      if (code === 1223) throw new Error('A instalação foi cancelada.');
+      if (![0, 1641, 3010].includes(code)) throw new Error(`O instalador terminou com erro ${code}. Feche o app, se estiver aberto, e tente de novo.`);
+    } finally {
+      try {
+        fs.rmSync(setup, { force: true });
+      } catch { /* a pasta tmp é limpa na próxima abertura */ }
+    }
+    const program = await this.waitProgram(app.product, (p) => p && p.version !== before?.version, before ? 3 : 10);
+    if (!program) throw new Error(`O instalador terminou, mas "${app.product}" não apareceu nos aplicativos do Windows. Avise o administrador.`);
+    // Sem opções silenciosas, a pessoa pode ter fechado o assistente no meio.
+    if (!app.installArgs && before && program.version === before.version && programVersion(program.version) !== release.version) {
+      throw new Error(`O Windows continua com a versão ${program.version}. A instalação foi cancelada?`);
+    }
+    const latest = this.catalogApp(app.id).releases[0];
+    // Guarda a versão da release, e não a do Windows: se o programa esquecer de mudar o próprio
+    // número, o launcher não fica oferecendo a mesma atualização para sempre.
+    this.state.installs[key] = {
+      ...this.describe(app), kind: 'installer', product: app.product, version: release.version, seen: program.version,
+      entry: release.entry, exe: programExe(program, release.entry), previous: null,
+      skip: release.version === latest.version ? null : latest.version,
+    };
+    this.saveState();
+  }
+
+  // Confere com o Windows o que foi instalado, atualizado ou removido por fora. Devolve se algo mudou.
+  async syncInstalled() {
+    const wanted = new Map();
+    for (const [key, i] of Object.entries(this.state.installs)) if (i.kind === 'installer') wanted.set(key, i);
+    for (const app of this.catalog?.apps ?? []) {
+      if (app.kind === 'installer' && !this.install(app.id)) wanted.set(this.key(app.id), { ...this.describe(app), product: app.product, entry: app.releases[0]?.entry ?? '' });
+    }
+    if (!wanted.size) return false;
+    const programs = await this.programs().catch(() => null);
+    if (!programs) return false;
+    let changed = false;
+    for (const [key, i] of wanted) {
+      if (this.busy.has(key)) continue;
+      const program = findProgram(programs, i.product);
+      if (!program) {
+        if (this.state.installs[key]) { delete this.state.installs[key]; changed = true; }
+        continue;
+      }
+      const version = programVersion(program.version);
+      if (program.version === i.seen || !version) continue;
+      this.state.installs[key] = { ...i, kind: 'installer', external: true, version, seen: program.version, exe: programExe(program, i.entry), previous: null, skip: null };
+      changed = true;
+    }
+    if (changed) this.saveState();
+    return changed;
+  }
+
+  async removeProgram(i) {
+    const program = findProgram(await this.programs(), i.product);
+    if (!program) return; // já foi removido pelo Windows
+    const { file, args } = splitCommand(program.uninstall);
+    const code = await runProgram(file, args);
+    // O desinstalador costuma continuar o trabalho em segundo plano.
+    if (await this.waitProgram(i.product, (p) => !p, code === 0 ? 30 : 2)) throw new Error(`${i.name} continua instalado. Feche o app, se estiver aberto, e tente de novo.`);
   }
 
   async rollback(appId) {
@@ -310,6 +391,7 @@ export class Launcher {
     const key = this.key(appId);
     await this.exclusive(key, async () => {
       if (!this.state.installs[key]) throw new Error('Este app não está instalado.');
+      if (this.state.installs[key].kind === 'installer') await this.removeProgram(this.state.installs[key]);
       const dir = path.join(this.appsDir, ...key.split('/'));
       const trash = path.join(this.tmpDir, randomUUID());
       if (fs.existsSync(dir)) {
@@ -333,7 +415,7 @@ export class Launcher {
     const dir = path.join(this.appsDir, ...key.split('/'));
     if (!i || !fs.existsSync(dir)) return;
     for (const name of fs.readdirSync(dir)) {
-      if (name === i.version || name === i.previous?.version) continue;
+      if (i.kind !== 'installer' && (name === i.version || name === i.previous?.version)) continue;
       try {
         fs.rmSync(path.join(dir, name), { recursive: true, force: true });
       } catch { /* versão antiga ainda aberta: fica para a próxima */ }
@@ -344,6 +426,10 @@ export class Launcher {
     const key = this.key(appId);
     const i = this.state.installs[key];
     if (!i) throw new Error('Este app não está instalado.');
+    if (i.kind === 'installer') {
+      if (!i.exe || !fs.existsSync(i.exe)) throw new Error('Não achei o arquivo deste programa. Abra pelo menu Iniciar.');
+      return i.exe;
+    }
     const file = resolveInside(this.versionDir(key, i.version), i.entry);
     if (!fs.existsSync(file)) throw new Error('Os arquivos deste app sumiram do computador. Desinstale e instale de novo.');
     return file;
@@ -365,7 +451,7 @@ export class Launcher {
     const apps = (this.catalog?.apps ?? []).map((a) => {
       const i = this.install(a.id);
       return {
-        id: a.id, name: a.name, description: a.description, category: a.category, url: a.url, policy: a.policy, icon: a.icon,
+        id: a.id, name: a.name, description: a.description, category: a.category, url: a.url, policy: a.policy, icon: a.icon, kind: a.kind,
         releases: a.releases.map(({ version, channel, notes, size, createdAt }) => ({ version, channel, notes, size, createdAt })),
         installed: i?.version ?? null, previous: i?.previous?.version ?? null,
         update: updateFor(i, a.releases)?.version ?? null, busy: this.busy.has(this.key(a.id)),
@@ -385,6 +471,13 @@ export class Launcher {
       orgs: this.config.orgs ?? [], org: this.org ?? null, apps,
     };
   }
+}
+
+// Qual arquivo abre o programa: o indicado no painel ou o ícone que ele registrou no Windows.
+function programExe(program, entry) {
+  if (entry && program.location) return path.join(program.location.replaceAll('"', ''), entry);
+  const icon = program.icon.replaceAll('"', '').replace(/,\s*-?\d+$/, '');
+  return /\.exe$/i.test(icon) && !/^unins|^uninst/i.test(path.basename(icon)) ? icon : '';
 }
 
 // O antivírus costuma segurar por instantes arquivos recém-gravados.

@@ -44,6 +44,9 @@ CREATE TABLE IF NOT EXISTS machines (
   org_id TEXT NOT NULL REFERENCES orgs(id) ON DELETE CASCADE, machine_id TEXT NOT NULL,
   hostname TEXT NOT NULL, username TEXT NOT NULL, installs TEXT NOT NULL,
   seen_at BIGINT NOT NULL, PRIMARY KEY (org_id, machine_id));
+ALTER TABLE apps ADD COLUMN IF NOT EXISTS kind TEXT NOT NULL DEFAULT 'portable' CHECK (kind IN ('portable','installer'));
+ALTER TABLE apps ADD COLUMN IF NOT EXISTS product TEXT NOT NULL DEFAULT '';
+ALTER TABLE apps ADD COLUMN IF NOT EXISTS install_args TEXT NOT NULL DEFAULT '';
 `;
 
 // Os comandos usam "?" e viram $1, $2... aqui.

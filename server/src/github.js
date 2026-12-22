@@ -35,6 +35,7 @@ export function githubClient({ token = '', base = 'https://api.github.com' } = {
 export function toVersions(list, app) {
   const versions = new Map();
   const problems = [];
+  const installer = app.kind === 'installer';
   for (const r of list) {
     if (r.draft) continue;
     const version = r.tag_name.replace(/^v/i, '');
@@ -42,15 +43,15 @@ export function toVersions(list, app) {
     if (!VERSION_RE.test(version)) { skip('a tag precisa ser como v1.0.0'); continue; }
     if (versions.has(version)) continue;
     const files = r.assets.filter((a) => a.state === 'uploaded' && a.name.toLowerCase().includes(app.asset.toLowerCase()));
-    const file = files.find((a) => /\.exe$/i.test(a.name)) ?? files.find((a) => /\.zip$/i.test(a.name));
-    if (!file) { skip('sem .exe ou .zip'); continue; }
+    const file = files.find((a) => /\.exe$/i.test(a.name)) ?? (installer ? null : files.find((a) => /\.zip$/i.test(a.name)));
+    if (!file) { skip(installer ? 'sem o instalador .exe' : 'sem .exe ou .zip'); continue; }
     const sha256 = /^sha256:([0-9a-f]{64})$/.exec(file.digest ?? '')?.[1];
     if (!sha256) { skip('arquivo sem hash no GitHub, envie-o de novo'); continue; }
     const zip = /\.zip$/i.test(file.name);
     if (zip && !app.entry) { skip('informe qual arquivo abre o app dentro do .zip'); continue; }
     versions.set(version, {
       version, channel: r.prerelease ? 'beta' : 'stable', notes: (r.body ?? '').slice(0, 2000), fileName: file.name,
-      entry: zip ? app.entry : file.name, sha256, size: file.size, assetId: file.id, createdAt: Date.parse(r.published_at),
+      entry: zip || installer ? app.entry : file.name, sha256, size: file.size, assetId: file.id, createdAt: Date.parse(r.published_at),
     });
   }
   return { versions: [...versions.values()], problems };

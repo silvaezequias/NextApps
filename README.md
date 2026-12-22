@@ -47,10 +47,26 @@ npm start
 1. No painel, abra **Apps → Editar** e informe o **repositório** (`dono/nome`). Só o dono do NextApps pode fazer isso.
 2. No GitHub, crie uma **release** com tag no formato `v1.0.0` e anexe:
    - um `.exe` que abre sem instalar (portátil); ou
-   - um `.zip` com a pasta do app, informando no painel qual arquivo abre o programa.
+   - um `.zip` com a pasta do app, informando no painel qual arquivo abre o programa; ou
+   - um **instalador** `.exe` (veja abaixo).
 3. Marque como **pre-release** para enviar só a quem recebe beta.
 
 Commit sozinho não vira versão: o que conta é a release. Sistemas web não têm versão: preencha o **Link**.
+
+### Apps com instalador
+
+Em **Editar**, escolha o tipo **Instalador** e preencha:
+
+| Campo | Exemplo (Conversor DAV) | Para que serve |
+|---|---|---|
+| Nome no Windows | `Conversor DAV para MP4` | Igual ao de Configurações → Aplicativos instalados. É por ele que o launcher acha o programa. |
+| Opções para instalar sem perguntas | `/S` | `/S` em geral para NSIS, `/VERYSILENT` para Inno Setup. Vazio abre o assistente. |
+
+- O launcher executa o instalador, confere no Windows se o programa apareceu e usa o desinstalador dele para remover.
+- Programas que já estavam instalados são reconhecidos, e mudanças feitas fora do launcher são percebidas.
+- Para voltar de versão, instale a versão antiga pela lista em **Mais opções**. Isso depende de o instalador aceitar.
+- Se o instalador exigir administrador, o Windows pede a confirmação. Nesses casos, prefira **Avisar e a pessoa atualiza**.
+- `.msi` ainda não é aceito.
 
 ### Consultas e cache
 
@@ -167,5 +183,6 @@ Levantamento dos projetos já desenvolvidos ou em andamento para a empresa. Algu
 - [ ] Publicar na Vercel e ligar os primeiros apps às releases.
 - [ ] Atualização automática do próprio launcher.
 - [ ] Iniciar o launcher junto com o Windows.
-- [ ] Suporte a apps com instalador tradicional (`.msi` e setup) e a extensões de navegador.
+- [x] Suporte a apps com instalador `.exe`.
+- [ ] Suporte a `.msi` e a extensões de navegador.
 - [ ] Assinatura digital do instalador, para o Windows não exibir alerta.

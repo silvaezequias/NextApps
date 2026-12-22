@@ -227,6 +227,11 @@ const readDataUrl = (file) => new Promise((resolve, reject) => {
   r.readAsDataURL(file);
 });
 function editApp(a) {
+  const setup = h('div', { class: 'stack', hidden: a?.kind !== 'installer' },
+    field('Nome no Windows', { name: 'product', value: a?.product ?? '', required: false }, 'Igual ao que aparece em Configurações, Aplicativos instalados.'),
+    field('Opções para instalar sem perguntas', { name: 'installArgs', value: a?.installArgs ?? '', required: false, placeholder: '/S' }, 'Em geral /S (NSIS) ou /VERYSILENT (Inno Setup). Vazio abre o assistente do instalador.'));
+  const kind = choice('Tipo', 'kind', [['portable', 'Portátil: abre sem instalar'], ['installer', 'Instalador: instala no Windows']], a?.kind ?? 'portable');
+  kind.addEventListener('change', (e) => { setup.hidden = e.target.value !== 'installer'; });
   openDialog(a ? a.name : 'Novo app', formOf('Salvar', async (b) => {
     const { logo, ...body } = b;
     if (logo.size > 300_000) throw new Error('O logo pode ter no máximo 300 KB.');
@@ -240,7 +245,8 @@ function editApp(a) {
   field('Link', { name: 'url', type: 'url', value: a?.url ?? '', required: false }, 'Só para sistemas web.'),
   field('Repositório no GitHub', { name: 'repo', value: a?.repo ?? '', required: false, placeholder: 'dono/repositorio', disabled: !session.user.isOwner }, session.user.isOwner ? 'Para apps com download. As versões vêm das releases.' : 'Só o dono do NextApps pode mudar.'),
   field('Nome do arquivo contém', { name: 'asset', value: a?.asset ?? '', required: false }, 'Preencha se a release tiver mais de um .exe ou .zip.'),
-  field('Arquivo que abre o app dentro do .zip', { name: 'entry', value: a?.entry ?? '', required: false, placeholder: 'MeuApp/MeuApp.exe' }, 'Só para releases em .zip.'),
+  kind, setup,
+  field('Arquivo que abre o app', { name: 'entry', value: a?.entry ?? '', required: false, placeholder: 'MeuApp/MeuApp.exe' }, 'Obrigatório para .zip. Em instaladores, só se o botão Abrir não achar o programa.'),
   choice('Atualizações', 'policy', [['ask', 'Avisar e a pessoa atualiza'], ['auto', 'Atualizar automaticamente']], a?.policy ?? 'ask'),
   groupPicker('Quem vê (sem marcar nenhum, todos veem)', a?.groupIds),
   a && h('div', {}, h('button', { type: 'button', class: 'danger', onclick: () => confirmDo(`Excluir ${a.name}?`, 'O app sai do catálogo. As releases no GitHub não são apagadas.', 'Excluir', () => api('DELETE', org(`/apps/${a.id}`))) }, 'Excluir app'))));

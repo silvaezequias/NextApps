@@ -49,8 +49,10 @@ function ownShortcut(appId) {
   if (!i) return null;
   const file = shortcutPath(i.name);
   try {
+    const target = shell.readShortcutLink(file).target.toLowerCase();
+    if (i.kind === 'installer') return target === i.exe.toLowerCase() ? file : null;
     const appDir = path.join(core.appsDir, i.orgId, i.appId) + path.sep;
-    return shell.readShortcutLink(file).target.toLowerCase().startsWith(appDir.toLowerCase()) ? file : null;
+    return target.startsWith(appDir.toLowerCase()) ? file : null;
   } catch {
     return null;
   }
@@ -58,7 +60,7 @@ function ownShortcut(appId) {
 async function changeVersion(appId, fn) {
   const had = ownShortcut(appId);
   await fn();
-  if (had) writeShortcut(appId);
+  if (had && core.install(appId)?.exe !== '') writeShortcut(appId);
 }
 
 const actions = {
@@ -74,7 +76,7 @@ const actions = {
     const { response } = await dialog.showMessageBox(win, {
       type: 'question', buttons: ['Desinstalar', 'Cancelar'], defaultId: 1, cancelId: 1,
       message: `Desinstalar ${core.install(id)?.name ?? 'este app'}?`,
-      detail: 'Os arquivos do app serão apagados deste computador, inclusive os que ele gravou na própria pasta.',
+      detail: core.install(id)?.kind === 'installer' ? 'O programa será removido do Windows pelo próprio desinstalador.' : 'Os arquivos do app serão apagados deste computador, inclusive os que ele gravou na própria pasta.',
     });
     if (response !== 0) return;
     await core.uninstall(id);
@@ -162,7 +164,7 @@ else {
       { label: 'Sair', click: () => app.quit() },
     ]));
     tray.on('click', show);
-    check();
+    core.syncInstalled().then((changed) => { if (changed) pushView(); }).finally(() => check());
     setInterval(check, TICK);
   });
 }
