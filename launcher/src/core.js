@@ -78,7 +78,7 @@ export function updateFor(install, releases) {
 }
 
 export class Launcher {
-  constructor({ root, fetch = globalThis.fetch, protect = (s) => s, unprotect = (s) => s, onProgress = () => {}, programs = installedPrograms, version = null }) {
+  constructor({ root, fetch = globalThis.fetch, protect = (s) => s, unprotect = (s) => s, onProgress = () => {}, programs = installedPrograms, version = null, server = '' }) {
     // Sem "version" (rodando pelo código-fonte), o launcher não atualiza a si mesmo.
     Object.assign(this, { root, fetch, protect, unprotect, onProgress, programs, version });
     this.updateDir = path.join(root, 'update');
@@ -89,6 +89,12 @@ export class Launcher {
     fs.mkdirSync(this.tmpDir, { recursive: true });
     this.config = readJson(path.join(root, 'config.json'), {});
     this.state = readJson(path.join(root, 'state.json'), { installs: {} });
+    // Endereço definido na geração do instalador: vale sempre, e a sessão de outro servidor não serve nele.
+    this.fixedServer = Boolean(server);
+    if (server && this.config.server !== normalizeServerUrl(server)) {
+      this.config = { machineId: this.config.machineId, server: normalizeServerUrl(server) };
+      this.saveConfig();
+    }
     if (!this.config.machineId) {
       this.config.machineId = randomUUID();
       this.saveConfig();
@@ -99,8 +105,8 @@ export class Launcher {
       this.token = null;
     }
     // O cache só vale para a organização em que foi gravado.
-    const saved = this.token ? readJson(path.join(root, 'catalog.json'), null) : null;
-    this.catalog = saved?.org?.slug === this.config.org ? saved : null;
+    const saved = readJson(path.join(root, 'catalog.json'), null);
+    this.catalog = this.config.org && saved?.org?.slug === this.config.org ? saved : null;
     this.offline = false;
     this.busy = new Set();
     for (const key of Object.keys(this.state.installs)) this.cleanup(key);
@@ -131,7 +137,7 @@ export class Launcher {
     if (!res.ok) {
       const data = await res.json().catch(() => ({}));
       if (res.status === 401 && token) this.forgetSession();
-      throw Object.assign(new Error(data.error ?? `O servidor respondeu com erro ${res.status}.`), { offline: res.status >= 502 });
+      throw Object.assign(new Error(data.error ?? `O servidor respondeu com erro ${res.status}.`), { offline: res.status >= 502, status: res.status });
     }
     return res;
   }
@@ -141,30 +147,45 @@ export class Launcher {
     this.token = null;
     this.setCatalog(null);
     delete this.config.token;
+    delete this.config.name;
     delete this.config.nextCheck;
     this.saveConfig();
   }
 
-  async login({ server, username, password }) {
-    const origin = normalizeServerUrl(server);
-    const data = await this.json('/api/login', { method: 'POST', body: { username, password }, server: origin, token: null });
+  // Só é pedido quando o instalador foi gerado sem o endereço.
+  async setServer(address) {
+    if (this.fixedServer) throw new Error('O endereço do servidor já vem definido.');
+    const server = normalizeServerUrl(address);
+    const { name } = await this.json('/api/status', { server, token: null }).catch((e) => {
+      throw e.offline ? e : new Error('Este endereço não é de um servidor do NextApps.');
+    });
+    if (name !== 'NextApps') throw new Error('Este endereço não é de um servidor do NextApps.');
+    this.config.server = server;
+    this.saveConfig();
+    await this.refresh();
+  }
+  // Opcional: serve para ver os apps restritos ao grupo da pessoa.
+  async login({ username, password }) {
+    const data = await this.json('/api/login', { method: 'POST', body: { username, password }, token: null });
     this.token = data.token;
-    Object.assign(this.config, { server: origin, username: data.user.username, token: this.protect(data.token) });
-    this.setProfile(data);
+    Object.assign(this.config, { username: data.user.username, name: data.user.name, token: this.protect(data.token) });
+    this.saveConfig();
     await this.refresh();
   }
   setProfile({ user, orgs }) {
-    this.config.name = user.name;
+    if (user) this.config.name = user.name;
     this.config.orgs = orgs.filter((o) => UUID_RE.test(o.id));
-    if (!orgs.some((o) => o.slug === this.config.org)) this.config.org = orgs[0]?.slug ?? null;
+    if (!orgs.some((o) => o.slug === this.config.org)) this.config.org = null;
     this.saveConfig();
   }
   async logout() {
     await this.request('/api/logout', { method: 'POST' }).catch(() => {});
     this.forgetSession();
+    await this.refresh();
   }
   async selectOrg(slug) {
     if (!this.config.orgs?.some((o) => o.slug === slug)) throw new Error('Organização não encontrada.');
+    if (slug === this.config.org && this.catalog) return;
     this.config.org = slug;
     this.setCatalog(null);
     this.saveConfig();
@@ -175,7 +196,7 @@ export class Launcher {
   // Se o relógio do computador voltou no tempo, a espera guardada não vale.
   get due() {
     const wait = (this.config.nextCheck ?? 0) - Date.now();
-    return Boolean(this.token) && (wait <= 0 || wait > CHECK_EVERY);
+    return Boolean(this.config.server) && (wait <= 0 || wait > CHECK_EVERY);
   }
   scheduleCheck(wait) {
     this.config.nextCheck = Date.now() + wait;
@@ -185,11 +206,15 @@ export class Launcher {
   // Uma única chamada traz perfil e catálogo e conta o que está instalado aqui.
   // Com "force" (botão de verificar), o servidor também relê o GitHub.
   async refresh({ force = false } = {}) {
-    if (!this.token) return;
-    const slug = this.config.org;
+    if (!this.config.server) return;
+    const slug = this.config.org ?? null;
     try {
-      const { catalog, launcher, ...profile } = await this.json('/api/check', { method: 'POST', body: { org: slug, force, ...this.machine() } });
-      if (slug !== this.config.org) return; // trocou de organização enquanto esperava
+      const check = () => this.json('/api/check', { method: 'POST', body: { org: slug, force, ...this.machine() } });
+      const { catalog, launcher, ...profile } = await check().catch((e) => {
+        if (e.status !== 401) throw e;
+        return check(); // a sessão venceu e foi esquecida: segue sem login
+      });
+      if (slug !== (this.config.org ?? null)) return; // trocou de organização enquanto esperava
       this.setProfile(profile);
       this.setCatalog(catalog);
       this.offline = false;
@@ -198,7 +223,7 @@ export class Launcher {
       this.scheduleCheck(CHECK_EVERY);
       if (await this.syncInstalled()) await this.report();
     } catch (e) {
-      if (this.token) this.scheduleCheck(e.unreachable ? RETRY_OFFLINE : RETRY_ERROR);
+      this.scheduleCheck(e.unreachable ? RETRY_OFFLINE : RETRY_ERROR);
       if (!e.offline) throw e;
       this.offline = true;
     }
@@ -472,7 +497,7 @@ export class Launcher {
     if (this.selfReady === release.version) return true;
     const file = this.selfFile(release.version);
     if (!(await matches(file, release.sha256))) {
-      if (!this.token) return false;
+      if (!this.config.server) return false;
       this.cleanSelf();
       const tmp = path.join(this.tmpDir, randomUUID());
       try {
@@ -530,7 +555,7 @@ export class Launcher {
 
   view() {
     const self = { version: this.version, update: this.selfReady && this.selfRelease ? this.selfReady : null };
-    if (!this.token) return { loggedIn: false, self, server: this.config.server ?? '', username: this.config.username ?? '' };
+    if (!this.config.server) return { ready: false, self };
     const apps = (this.catalog?.apps ?? []).map((a) => {
       const i = this.install(a.id);
       return {
@@ -550,7 +575,7 @@ export class Launcher {
       });
     }
     return {
-      loggedIn: true, self, name: this.config.name, server: this.config.server, offline: this.offline, checkedAt: this.config.checkedAt ?? null,
+      ready: true, loggedIn: Boolean(this.token), self, name: this.config.name ?? '', username: this.config.username ?? '', server: this.config.server, offline: this.offline, checkedAt: this.config.checkedAt ?? null,
       orgs: this.config.orgs ?? [], org: this.org ?? null, apps,
     };
   }

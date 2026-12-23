@@ -3,11 +3,13 @@ const root = document.getElementById('root');
 const details = document.getElementById('details');
 const toast = document.getElementById('toast');
 const progress = new Map();
-let view = { loggedIn: false };
+let view = { ready: false, orgs: [], apps: [] };
 let search = '';
 let detailsId = null;
 let toastTimer;
 let filter = 'all';
+// Tela aberta quando não é a dos apps: 'home' (organizações) ou 'login'.
+let screen = null;
 const prefs = { layout: 'grid', sort: 'name', ...JSON.parse(localStorage.getItem('prefs') ?? '{}') };
 function setPref(key, value) {
   prefs[key] = value;
@@ -38,7 +40,7 @@ async function call(action, ...args) {
   const { error, view: next } = await api.call(action, ...args);
   if (['install', 'rollback', 'uninstall'].includes(action)) progress.delete(args[0]);
   setView(next);
-  if (error && action !== 'login') notify(error);
+  if (error && !['login', 'setServer'].includes(action)) notify(error);
   return error;
 }
 function setView(next) {
@@ -46,29 +48,54 @@ function setView(next) {
   render();
 }
 
-function login() {
+function formScreen({ title, text, action, label, fields, back }) {
   const error = h('p', { class: 'error', role: 'alert' });
-  const field = (label, props) => h('label', {}, label, h('input', { required: true, ...props }));
-  const button = h('button', { class: 'primary' }, 'Entrar');
+  const button = h('button', { class: 'primary' }, label);
   const form = h('form', {
     onsubmit: async (e) => {
       e.preventDefault();
       button.disabled = true;
       error.textContent = '';
       const data = Object.fromEntries(new FormData(form));
-      const { error: message, view: next } = await api.call('login', data);
-      if (next.loggedIn) return setView(next);
+      const { error: message, view: next } = await api.call(action, data);
+      if (!message) { screen = null; return setView(next); }
       button.disabled = false;
       error.textContent = message ?? '';
     },
   },
-  h('div', {}, h('h1', {}, 'NextApps'), h('p', { class: 'muted' }, 'Entre para ver os apps da sua organização.')),
-  field('Servidor', { name: 'server', value: view.server ?? '', placeholder: 'nextapps.vercel.app' }),
-  field('Usuário', { name: 'username', value: view.username ?? '', autocomplete: 'username' }),
-  field('Senha', { name: 'password', type: 'password', autocomplete: 'current-password' }),
-  button, error);
+  h('div', {}, h('h1', {}, title), h('p', { class: 'muted' }, text)),
+  fields.map(([name, props]) => h('label', {}, name, h('input', { required: true, ...props }))),
+  button, back && h('button', { type: 'button', onclick: () => go(null) }, 'Voltar'), error);
   return h('div', { class: 'login' }, form);
 }
+const serverScreen = () => formScreen({
+  title: 'NextApps', text: 'Informe o endereço do servidor da empresa.', action: 'setServer', label: 'Continuar',
+  fields: [['Servidor', { name: 'server', placeholder: 'nextapps.vercel.app' }]],
+});
+const loginScreen = () => formScreen({
+  title: 'Entrar', text: 'Só é preciso para ver apps restritos ao seu grupo.', action: 'login', label: 'Entrar', back: true,
+  fields: [['Usuário', { name: 'username', value: view.username, autocomplete: 'username' }],
+    ['Senha', { name: 'password', type: 'password', autocomplete: 'current-password' }]],
+});
+function go(next) {
+  screen = next;
+  render();
+}
+
+// Primeira tela: as organizações disponíveis.
+function home() {
+  const open = async (o) => { screen = null; await call('selectOrg', o.slug); };
+  return h('div', { class: 'home' }, h('h2', {}, 'Organizações'),
+    view.orgs.length
+      ? h('div', { class: 'orgs' }, view.orgs.map((o) => h('button', { class: 'org', onclick: () => open(o) },
+        h('span', { class: 'tile', ariaHidden: 'true' }, o.name.slice(0, 1).toUpperCase()), h('strong', {}, o.name))))
+      : h('p', { class: 'muted' }, view.offline ? 'Sem conexão com o servidor.' : view.checkedAt ? 'Nenhuma organização disponível ainda.' : 'Carregando…'),
+    !view.orgs.length && view.offline && h('button', { onclick: () => call('refresh') }, 'Tentar de novo'),
+    selfNotice());
+}
+const selfNotice = () => view.self.update && h('div', { class: 'notice' },
+  h('span', {}, `O NextApps ${view.self.update} está pronto. Ele se atualiza sozinho quando você fechar esta janela.`),
+  h('button', { class: 'primary', onclick: async (e) => { e.currentTarget.disabled = true; await call('updateSelf'); } }, 'Atualizar agora'));
 
 // Desenhos sólidos simples, no mesmo estilo dos logos.
 const GLYPHS = {
@@ -171,11 +198,11 @@ function appList() {
 
 function bar() {
   return h('header', { class: 'bar' }, h('h1', {}, 'NextApps'),
-    view.loggedIn && [
-      h('select', { ariaLabel: 'Organização', onchange: (e) => call('selectOrg', e.target.value) },
-        view.orgs.map((o) => h('option', { value: o.slug, selected: o.id === view.org?.id }, o.name))),
+    view.ready && [
+      view.org && current() === 'apps' && h('button', { class: 'where', title: 'Ver as organizações', onclick: () => go('home') }, view.org.name),
       h('span', { class: 'who' }, view.name),
-      h('button', { onclick: () => call('logout') }, 'Sair'),
+      view.loggedIn ? h('button', { onclick: () => call('logout') }, 'Sair')
+        : current() !== 'login' && h('button', { onclick: () => go('login') }, 'Entrar'),
     ]);
 }
 function checkedText() {
@@ -210,9 +237,7 @@ function shell() {
         }))),
     (view.offline || view.self.update) && h('div', { class: 'notices' },
       view.offline && h('p', { class: 'notice' }, 'Sem conexão com o servidor. Os apps instalados continuam funcionando.'),
-      view.self.update && h('div', { class: 'notice' },
-        h('span', {}, `O NextApps ${view.self.update} está pronto. Ele se atualiza sozinho quando você fechar esta janela.`),
-        h('button', { class: 'primary', onclick: async (e) => { e.currentTarget.disabled = true; await call('updateSelf'); } }, 'Atualizar agora'))),
+      selfNotice()),
     list,
     h('footer', { class: 'status' }, h('span', { id: 'checked' }, checkedText()), h('span', {}, `${view.self.version ? `NextApps ${view.self.version} · ` : ''}${view.server.replace(/^https?:\/\//, '')}`)));
 }
@@ -223,7 +248,7 @@ function openDetails(id) {
   if (!details.open) details.showModal();
 }
 function renderDetails() {
-  const app = view.loggedIn && view.apps.find((a) => a.id === detailsId);
+  const app = view.ready && view.apps.find((a) => a.id === detailsId);
   if (!app) return details.close();
   details.replaceChildren(
     h('div', { class: 'head' }, tile(app), h('h2', {}, app.name)), h('p', { class: 'muted' }, about(app)),
@@ -240,12 +265,22 @@ function renderDetails() {
       r.notes && h('p', { class: 'muted' }, r.notes))));
 }
 
+function current() {
+  if (!view.ready) return 'server';
+  if (screen === 'login') return view.loggedIn ? 'apps' : 'login';
+  return screen === 'home' || !view.org ? 'home' : 'apps';
+}
+const SCREENS = { server: serverScreen, login: loginScreen, home, apps: shell };
+
 function render() {
   const typing = document.activeElement?.id === 'search';
   const scroll = root.querySelector('main')?.scrollTop ?? 0;
-  if (!view.loggedIn && root.querySelector('.login')) return;
-  root.replaceChildren(bar(), view.loggedIn ? shell() : login());
-  if (view.loggedIn) root.querySelector('main').scrollTop = scroll;
+  const name = current();
+  // Uma atualização em segundo plano não pode apagar o que está sendo digitado.
+  if (root.dataset.screen === name && ['server', 'login'].includes(name)) return;
+  root.dataset.screen = name;
+  root.replaceChildren(bar(), SCREENS[name]());
+  if (name === 'apps') root.querySelector('main').scrollTop = scroll;
   if (typing) {
     const el = document.getElementById('search');
     el?.focus();
@@ -259,7 +294,7 @@ api.onView(setView);
 setInterval(() => { const el = document.getElementById('checked'); if (el) el.textContent = checkedText(); }, 30_000);
 api.onProgress((p) => {
   progress.set(p.appId, p);
-  const app = view.loggedIn && view.apps.find((a) => a.id === p.appId);
+  const app = view.ready && view.apps.find((a) => a.id === p.appId);
   if (!app) return;
   app.busy = true;
   const el = document.getElementById(`busy-${p.appId}`);

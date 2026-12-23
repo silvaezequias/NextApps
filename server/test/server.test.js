@@ -23,8 +23,9 @@ test('configuração inicial cria a organização uma única vez', async (t) => 
 
 test('exige sessão e bloqueia tentativas repetidas de senha', async (t) => {
   const s = await startServer(t);
-  assert.equal((await catalog(s, null)).status, 401);
   assert.equal((await catalog(s, 'inventado')).status, 401);
+  assert.equal((await s.call(null, 'GET', `/api/admin/orgs/${ORG}`)).status, 401);
+  assert.equal((await s.call(null, 'POST', `/api/admin/orgs/${ORG}/sync`)).status, 401);
   for (let i = 0; i < 5; i++) assert.equal((await s.call(null, 'POST', '/api/login', { username: 'dono', password: 'errada' })).status, 401);
   assert.equal((await s.call(null, 'POST', '/api/login', { username: 'dono', password: 'senha-do-dono' })).status, 429);
 });
@@ -41,6 +42,11 @@ test('cada pessoa só vê e baixa os apps do seu grupo', async (t) => {
   assert.deepEqual(await names(s, ana), ['Gerador de recibos', 'Prime Help']);
   assert.deepEqual(await names(s, bia), ['Gerador de recibos']);
   const file = `/api/orgs/${ORG}/releases/${rel.id}/file`;
+  // Sem login: só o que está aberto a todos, inclusive para baixar.
+  assert.deepEqual(await names(s, null), ['Gerador de recibos']);
+  assert.equal((await s.call(null, 'GET', file)).status, 404);
+  const open = (await catalog(s, null)).data.apps[0].releases[0].id;
+  assert.equal((await s.call(null, 'GET', `/api/orgs/${ORG}/releases/${open}/file`)).status, 200);
   const { url } = (await s.call(ana, 'GET', file)).data;
   assert.deepEqual(Buffer.from(await (await fetch(url)).arrayBuffer()), exe('help'));
   assert.equal((await s.call(bia, 'GET', file)).status, 404);
@@ -72,7 +78,7 @@ test('trocar a senha ou remover a pessoa corta o acesso na hora', async (t) => {
   assert.equal((await catalog(s, old)).status, 401);
   const token = await s.login('bia', 'senha-nova');
   await s.admin('DELETE', `/members/${id}`);
-  assert.equal((await catalog(s, token)).data, null, 'sem organização, sem catálogo');
+  assert.deepEqual((await catalog(s, token)).data.apps, [], 'fora da organização, só o que é aberto a todos');
 });
 
 test('beta só aparece para quem testa, e versão retirada some', async (t) => {
@@ -183,7 +189,7 @@ test('entrega a versão mais nova do próprio NextApps e guarda qual cada máqui
 
   const { url } = (await s.call(s.owner, 'GET', '/api/launcher/0.10.0/file')).data;
   assert.deepEqual(Buffer.from(await (await fetch(url)).arrayBuffer()), exe('dez'));
-  assert.equal((await s.call(null, 'GET', '/api/launcher/0.10.0/file')).status, 401);
+  assert.equal((await s.call(null, 'GET', '/api/launcher/0.10.0/file')).status, 200, 'atualiza mesmo sem login');
   assert.equal((await s.call(s.owner, 'GET', '/api/launcher/9.9.9/file')).status, 404);
 
   // Mesmo limite dos apps: sem o botão, só relê depois de 8 horas.
@@ -197,4 +203,15 @@ test('entrega a versão mais nova do próprio NextApps e guarda qual cada máqui
   s.wait(s.SYNC_EVERY);
   assert.equal((await latest()).version, '0.12.0');
   assert.match((await s.overview()).launcher.syncError, /GitHub/);
+});
+
+test('sem login, lista as organizações e só abre o catálogo da escolhida', async (t) => {
+  const s = await startServer(t);
+  const { data } = await s.check(null, { org: null });
+  assert.deepEqual(data.orgs.map((o) => o.name), ['Magistral Prime Fórmulas']);
+  assert.equal(data.catalog, null);
+  assert.equal(data.user, null);
+  assert.deepEqual((await s.overview()).machines, [], 'sem organização, não entra no inventário');
+  assert.equal((await s.check(null)).data.catalog.org.slug, ORG);
+  assert.deepEqual((await s.overview()).machines.map((m) => [m.hostname, m.username]), [['PC', '']]);
 });

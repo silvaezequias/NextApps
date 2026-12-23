@@ -7,6 +7,7 @@ import { replaceSelf } from './windows.js';
 // Só olha o relógio: quem decide se já é hora de consultar o servidor é core.due.
 const TICK = 15 * 60_000;
 // Pasta local (não a de perfil móvel): os apps podem ser grandes.
+const { server: SERVER } = JSON.parse(fs.readFileSync(path.join(import.meta.dirname, 'server.json'), 'utf8'));
 const root = process.env.NEXTAPPS_HOME ?? path.join(process.env.LOCALAPPDATA ?? app.getPath('appData'), 'NextApps', 'data');
 app.setPath('userData', path.join(root, 'electron'));
 
@@ -90,6 +91,7 @@ async function updateSelf() {
 
 const actions = {
   view: () => {},
+  setServer: async ({ server }) => { await core.setServer(server); updateSelf(); },
   login: (data) => core.login(data),
   logout: () => core.logout(),
   selectOrg: (slug) => core.selectOrg(slug),
@@ -160,6 +162,7 @@ else {
     core = new Launcher({
       root,
       version: app.isPackaged ? app.getVersion() : null,
+      server: process.env.NEXTAPPS_SERVER ?? SERVER,
       fetch: (url, init) => net.fetch(url, init),
       protect: (s) => safeStorage.encryptString(s).toString('base64'),
       unprotect: (s) => safeStorage.decryptString(Buffer.from(s, 'base64')),

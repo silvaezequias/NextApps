@@ -74,6 +74,9 @@ function repoName(value) {
 export const SYNC_EVERY = 8 * 3600_000;
 const SYNC_GAP = 60_000;
 const SYNC_RETRY = 30 * 60_000;
+// O launcher funciona sem login: isto limita o que um desconhecido pode gravar ou pedir ao GitHub.
+const MAX_MACHINES = 1000;
+const FILE_CACHE = 60_000;
 // O próprio NextApps também vem das releases do GitHub.
 const LAUNCHER_REPO = 'silvaezequias/NextApps';
 const LAUNCHER_FILE = { kind: 'installer', asset: 'nextapps-setup', entry: '' };
@@ -94,6 +97,13 @@ export function createApp({ db, github, setupCode = '', launcherRepo = LAUNCHER_
     orgs: await orgsOf(user),
   });
 
+  // Sem login, ou fora da organização, a pessoa vê os apps abertos a todos. O login só acrescenta.
+  const publicOrgs = () => db.all('SELECT id, slug, name FROM orgs ORDER BY name');
+  async function viewOrg(user, slug) {
+    const org = await db.get('SELECT * FROM orgs WHERE slug=?', slug) ?? fail(404, 'Organização não encontrada.');
+    const m = user && await membership(org, user);
+    return { org, isAdmin: Boolean(user?.is_owner) || m?.role === 'admin', beta: Boolean(m?.beta) };
+  }
   async function orgFor(user, slug) {
     const org = await db.get('SELECT * FROM orgs WHERE slug=?', slug);
     const m = org && await membership(org, user);
@@ -109,7 +119,7 @@ export function createApp({ db, github, setupCode = '', launcherRepo = LAUNCHER_
   const visibleApps = (ctx, user) => db.all(`SELECT a.* FROM apps a WHERE a.org_id=? AND (?=1
       OR NOT EXISTS (SELECT 1 FROM app_groups g WHERE g.app_id=a.id)
       OR EXISTS (SELECT 1 FROM app_groups g JOIN group_users u ON u.group_id=g.group_id WHERE g.app_id=a.id AND u.user_id=?))
-    ORDER BY a.category, a.name`, ctx.org.id, ctx.isAdmin ? 1 : 0, user.id);
+    ORDER BY a.category, a.name`, ctx.org.id, ctx.isAdmin ? 1 : 0, user?.id ?? '');
   async function releasesByApp(org, filter = () => true) {
     const rows = await db.all('SELECT r.* FROM releases r JOIN apps a ON a.id=r.app_id WHERE a.org_id=?', org.id);
     return Map.groupBy(rows.filter(filter).sort((a, b) => compareVersions(b.version, a.version)), (r) => r.app_id);
@@ -143,10 +153,14 @@ export function createApp({ db, github, setupCode = '', launcherRepo = LAUNCHER_
       .slice(0, 500)
       .map((i) => ({ appId: i.appId, version: i.version }));
     const launcher = VERSION_RE.test(body.launcher) ? body.launcher : '';
+    if (!(await db.get('SELECT 1 AS x FROM machines WHERE org_id=? AND machine_id=?', org.id, machineId))) {
+      const { n } = await db.get('SELECT COUNT(*)::int AS n FROM machines WHERE org_id=?', org.id);
+      if (n >= MAX_MACHINES) return;
+    }
     await db.run(`INSERT INTO machines (org_id,machine_id,hostname,username,installs,seen_at,launcher) VALUES (?,?,?,?,?,?,?)
             ON CONFLICT (org_id, machine_id) DO UPDATE SET hostname=excluded.hostname, username=excluded.username,
             installs=excluded.installs, seen_at=excluded.seen_at, launcher=excluded.launcher`,
-      org.id, machineId, hostname, user.username, JSON.stringify(installs), now(), launcher);
+      org.id, machineId, hostname, user?.username ?? '', JSON.stringify(installs), now(), launcher);
   }
 
   async function checkGroups(org, ids) {
@@ -225,6 +239,22 @@ export function createApp({ db, github, setupCode = '', launcherRepo = LAUNCHER_
     return v ? { version: v.version, sha256: v.sha256, size: v.size, createdAt: v.createdAt } : null;
   }
 
+  // Endereço temporário do arquivo no GitHub. Pedidos repetidos usam o mesmo, para não gastar o limite da chave.
+  const files = new Map();
+  async function fileUrl(name, repo, assetId) {
+    const key = `${repo}/${assetId}`;
+    const saved = files.get(key);
+    if (saved?.until > now()) return { url: saved.url };
+    try {
+      const url = await github.assetUrl(repo, assetId);
+      files.set(key, { url, until: now() + FILE_CACHE });
+      return { url };
+    } catch (e) {
+      console.error(`GitHub (${name}):`, e.message);
+      return fail(502, 'Não foi possível buscar o arquivo no GitHub. Tente de novo em instantes.');
+    }
+  }
+
   // ---------- rotas ----------
   const routes = [];
   const route = (method, pattern, handler, opts = {}) =>
@@ -280,46 +310,41 @@ export function createApp({ db, github, setupCode = '', launcherRepo = LAUNCHER_
   });
   route('GET', '/api/me', ({ user }) => profile(user));
 
-  // Tudo o que o launcher precisa em uma única chamada: perfil, catálogo e inventário da máquina.
+  // Tudo o que o launcher precisa em uma única chamada: organizações, catálogo da escolhida e inventário da máquina.
   route('POST', '/api/check', async ({ user, body }) => {
-    const me = await profile(user);
-    const slug = (me.orgs.find((o) => o.slug === body.org) ?? me.orgs[0])?.slug;
-    if (!slug) return { ...me, catalog: null };
-    const ctx = await orgFor(user, slug);
-    await Promise.all([syncOrg(ctx.org, body.force === true), syncLauncher(body.force === true)]);
+    const orgs = await publicOrgs();
+    const me = { user: user ? { username: user.username, name: user.name } : null, orgs };
+    const force = body.force === true;
+    const slug = orgs.find((o) => o.slug === body.org)?.slug;
+    if (!slug) {
+      await syncLauncher(force);
+      return { ...me, catalog: null, launcher: await launcherFor(false) };
+    }
+    const ctx = await viewOrg(user, slug);
+    await Promise.all([syncOrg(ctx.org, force), syncLauncher(force)]);
     await saveMachine(ctx.org, user, body);
     return { ...me, catalog: await catalogOf(ctx, user), launcher: await launcherFor(ctx.beta) };
-  });
+  }, { guest: true });
 
   route('GET', '/api/launcher/:version/file', async ({ params }) => {
     const v = (await launcherRow()).versions.find((x) => x.version === params.version);
     if (!v) fail(404, 'Versão não encontrada.');
-    try {
-      return { url: await github.assetUrl(launcherRepo, v.assetId) };
-    } catch (e) {
-      console.error('GitHub (NextApps):', e.message);
-      fail(502, 'Não foi possível buscar o arquivo no GitHub. Tente de novo em instantes.');
-    }
-  });
+    return fileUrl('NextApps', launcherRepo, v.assetId);
+  }, { guest: true });
 
   route('POST', '/api/orgs/:slug/report', async ({ user, params, body }) => {
-    await saveMachine((await orgFor(user, params.slug)).org, user, body);
+    await saveMachine((await viewOrg(user, params.slug)).org, user, body);
     return { ok: true };
-  });
+  }, { guest: true });
 
   // Devolve um endereço temporário. O arquivo vai do GitHub direto para a máquina, sem passar por aqui.
   route('GET', '/api/orgs/:slug/releases/:id/file', async ({ user, params }) => {
-    const ctx = await orgFor(user, params.slug);
+    const ctx = await viewOrg(user, params.slug);
     const r = await db.get('SELECT * FROM releases WHERE id=?', params.id);
     const app = r && offered(ctx)(r) && (await visibleApps(ctx, user)).find((a) => a.id === r.app_id);
     if (!app) fail(404, 'Versão não encontrada.');
-    try {
-      return { url: await github.assetUrl(app.repo, r.asset_id) };
-    } catch (e) {
-      console.error(`GitHub (${app.name}):`, e.message);
-      fail(502, 'Não foi possível buscar o arquivo no GitHub. Tente de novo em instantes.');
-    }
-  });
+    return fileUrl(app.name, app.repo, r.asset_id);
+  }, { guest: true });
 
   // ---------- administração ----------
   route('POST', '/api/admin/orgs', async ({ user, body }) => {
@@ -525,7 +550,8 @@ export function createApp({ db, github, setupCode = '', launcherRepo = LAUNCHER_
         ctx.tokenHash = token && hashToken(token);
         ctx.user = token && await db.get(`SELECT u.* FROM sessions s JOIN users u ON u.id=s.user_id
                                           WHERE s.token_hash=? AND s.expires_at>?`, ctx.tokenHash, Date.now());
-        if (!ctx.user) fail(401, 'Entre de novo para continuar.');
+        // Rotas "guest" aceitam quem não entrou, mas uma sessão vencida é avisada.
+        if (!ctx.user && (token || !r.guest)) fail(401, 'Entre de novo para continuar.');
       }
       if (request.method !== 'GET') ctx.body = await readJson(request);
       return r.handler(ctx);

@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { Launcher, normalizeServerUrl, updateFor } from '../src/core.js';
-import { exe, startServer } from '../../server/test/helpers.js';
+import { exe, ORG, startServer } from '../../server/test/helpers.js';
 
 const APP = 'Gerador de recibos';
 
@@ -16,7 +16,11 @@ async function setup(t, options = {}) {
   const id = await s.appId(APP);
   const make = () => new Launcher({ root, ...options });
   const l = make();
-  const login = () => l.login({ server: s.base, username: 'dono', password: 'senha-do-dono' });
+  const login = async (who = l) => {
+    await who.setServer(s.base);
+    await who.selectOrg(ORG);
+    await who.login({ username: 'dono', password: 'senha-do-dono' });
+  };
   const content = () => fs.readFileSync(l.entryPath(id), 'latin1');
   const view = () => l.view().apps.find((a) => a.id === id);
   return { s, l, id, root, make, login, content, view };
@@ -138,10 +142,11 @@ test('consulta o servidor 3 vezes por dia e guarda o catálogo entre aberturas',
   const { s, l, id, login, make } = await setup(t, { fetch: (...a) => { calls++; return fetch(...a); } });
   await s.publish(id, '1.0.0', exe('um'));
   await login();
-  assert.equal(calls, 2, 'login e uma consulta');
+  const before = calls;
   assert.equal(l.due, false);
   const again = make();
   assert.equal(again.due, false, 'abrir de novo não consulta');
+  assert.equal(calls, before);
   assert.equal(again.view().apps[0].releases[0].version, '1.0.0');
   assert.ok(again.view().checkedAt);
 
@@ -162,7 +167,8 @@ test('consulta o servidor 3 vezes por dia e guarda o catálogo entre aberturas',
   await again.installApp(id);
   assert.equal(s.gh.leaked, undefined, 'a sessão não vai para o GitHub');
   await again.logout();
-  assert.equal(make().catalog, null, 'sair apaga o catálogo guardado');
+  assert.equal(again.view().loggedIn, false);
+  assert.equal(again.view().apps[0].installed, '1.1.0', 'sair não remove nada');
 });
 
 test('regras de atualização e de endereço', () => {
@@ -172,4 +178,36 @@ test('regras de atualização e de endereço', () => {
   assert.equal(normalizeServerUrl('192.168.0.10:4600'), 'http://192.168.0.10:4600');
   assert.equal(normalizeServerUrl('apps.empresa.com.br'), 'https://apps.empresa.com.br');
   assert.throws(() => normalizeServerUrl('http://apps.empresa.com.br'), /https/);
+});
+
+test('sem login: escolhe a organização, instala, e entrar só acrescenta os apps restritos', async (t) => {
+  const { s, l, id, content, make } = await setup(t);
+  const restricted = await s.appId('Prime Help');
+  await s.publish(id, '1.0.0', exe('um'));
+  await s.publish(restricted, '1.0.0', exe('help'));
+  assert.equal(l.view().ready, false);
+  await assert.rejects(l.setServer(`${s.base.replace('127.0.0.1', 'localhost')}1`), /servidor/);
+  await l.setServer(s.base);
+  assert.deepEqual(l.view().orgs.map((o) => o.name), ['Magistral Prime Fórmulas']);
+  assert.equal(l.view().org, null, 'espera a escolha');
+  assert.deepEqual(l.view().apps, []);
+
+  await l.selectOrg(ORG);
+  const names = () => l.view().apps.map((a) => a.name);
+  assert.deepEqual(names(), [APP]);
+  await l.installApp(id);
+  assert.equal(content(), 'MZum');
+  assert.deepEqual((await s.overview()).machines[0].installs, [{ appId: id, version: '1.0.0' }]);
+
+  await l.login({ username: 'dono', password: 'senha-do-dono' });
+  assert.deepEqual(names(), [APP, 'Prime Help']);
+  // Sessão vencida: continua funcionando, só sem os restritos.
+  await s.call(l.token, 'POST', '/api/logout');
+  await l.refresh();
+  assert.equal(l.view().loggedIn, false);
+  assert.deepEqual(names(), [APP]);
+
+  const again = make();
+  assert.equal(again.view().org.slug, ORG, 'lembra a organização escolhida');
+  assert.equal(again.view().apps[0].installed, '1.0.0');
 });

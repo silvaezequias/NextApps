@@ -7,7 +7,7 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { Launcher, updateFor } from '../src/core.js';
 import { findProgram, installedPrograms, programVersion, splitCommand } from '../src/windows.js';
-import { startServer } from '../../server/test/helpers.js';
+import { ORG, startServer } from '../../server/test/helpers.js';
 
 const PRODUCT = `NextApps Teste Fórmulas ${process.pid}`;
 const KEY = `Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\NextAppsTeste${process.pid}`;
@@ -49,7 +49,9 @@ test('instala, atualiza e remove um programa com instalador', async (t) => {
 
   const l = new Launcher({ root });
   const view = () => l.view().apps.find((a) => a.id === id);
-  await l.login({ server: s.base, username: 'dono', password: 'senha-do-dono' });
+  await l.setServer(s.base);
+  await l.selectOrg(ORG);
+  await l.login({ username: 'dono', password: 'senha-do-dono' });
   assert.equal(view().installed, null);
   await l.installApp(id);
   assert.equal(view().installed, '1.0.0');

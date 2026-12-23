@@ -14,7 +14,7 @@ async function setup(t) {
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const make = (version) => new Launcher({ root, version, programs: async () => [] });
   const release = (v) => s.gh.release('acme/nextapps', `v${v}`, { [`NextApps-Setup-${v}.exe`]: exe(v) });
-  return { s, root, make, release, login: (l) => l.login({ server: s.base, username: 'dono', password: 'senha-do-dono' }) };
+  return { s, root, make, release, login: (l) => l.setServer(s.base) };
 }
 
 test('baixa a própria atualização, aplica uma vez e limpa o instalador', async (t) => {

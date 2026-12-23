@@ -10,7 +10,7 @@ Launcher que instala e atualiza os aplicativos da **Magistral Prime Fórmulas**,
 
 <img src="docs/apps.png" width="720" alt="Lista de apps">
 
-<img src="docs/versoes.png" width="356" alt="Versões de um app">&nbsp;&nbsp;<img src="docs/atualizar.png" width="356" alt="Atualização do NextApps">
+<img src="docs/organizacoes.png" width="236" alt="Organizações">&nbsp;&nbsp;<img src="docs/versoes.png" width="236" alt="Versões de um app">&nbsp;&nbsp;<img src="docs/atualizar.png" width="236" alt="Atualização do NextApps">
 
 </div>
 
@@ -18,23 +18,24 @@ Launcher que instala e atualiza os aplicativos da **Magistral Prime Fórmulas**,
 
 1. Clique em **Baixar NextApps** acima e baixe o arquivo `.exe`.
 2. Abra o arquivo. Se aparecer "O Windows protegeu o computador", clique em **Mais informações → Executar assim mesmo**.
-3. Em **Servidor**, informe o endereço do NextApps na Vercel e entre com o **usuário** e a **senha** criados no painel.
+3. Escolha a organização e instale os apps. Não precisa de login.
 
 Para **atualizar**, não precisa fazer nada: o NextApps se atualiza sozinho. Para **remover**, use **Configurações › Aplicativos**.
 
-> Este repositório é privado: só baixa daqui quem tem acesso a ele. Para os outros computadores, copie o instalador. Antes da primeira instalação, coloque o [servidor no ar](#colocar-o-servidor-no-ar).
+> Se o NextApps pedir o endereço do servidor, informe o que a Vercel criou. **Entrar** só é preciso para ver apps restritos a um grupo.
 
 ## Recursos
 
 - Instalar, atualizar, abrir e remover os apps da empresa em um só lugar.
 - **Atualiza a si mesmo** em segundo plano, quando a janela está fechada.
-- **Grupos** que definem quem vê cada app.
+- **Sem login** para os apps abertos a todos.
+- **Grupos** para apps restritos, que só aparecem para quem entra com a própria conta.
 - Escolha da versão de cada app, com volta para a anterior.
 - Atualização automática ou com aviso, configurada por app.
 - Apps portáteis (`.exe` ou `.zip`), com instalador próprio ou web (link).
 - Versões lidas das **releases do GitHub**, com o arquivo conferido antes de instalar.
 - Poucas consultas: até 3 por dia, ou na hora pelo botão de verificar.
-- **Painel** com pessoas, grupos, apps e a versão instalada em cada computador.
+- **Painel** de administração, com login, para cuidar de pessoas, grupos, apps e a versão instalada em cada computador.
 - Versões **beta** só para quem o administrador escolher.
 
 ## Colocar o servidor no ar
@@ -52,7 +53,8 @@ Só precisa ser feito uma vez. Nenhum computador da empresa fica ligado para iss
    | `SETUP_CODE` | Código inventado por você, pedido só no primeiro acesso |
 
 4. Abra o endereço que a Vercel criou, informe o código e crie a sua conta.
-5. Em **Pessoas › Adicionar pessoa**, crie o acesso de quem vai usar.
+5. Em cada app, escolha **Quem vê**. Sem nenhum grupo marcado, ele aparece para qualquer pessoa que tenha o endereço do servidor, sem login.
+6. Coloque o endereço em `launcher/src/server.json` e gere o instalador. Assim, ninguém precisa digitá-lo.
 
 ## Desenvolvimento
 
