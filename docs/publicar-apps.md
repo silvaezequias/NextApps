@@ -1,0 +1,41 @@
+# Publicar apps no NextApps
+
+## Publicar um app
+
+1. No painel, abra **Apps → Editar** e informe o **repositório** (`dono/nome`). Só o dono do NextApps pode fazer isso.
+2. No GitHub, crie uma **release** com tag no formato `v1.0.0` e anexe:
+   - um `.exe` que abre sem instalar (portátil); ou
+   - um `.zip` com a pasta do app, informando no painel qual arquivo abre o programa; ou
+   - um **instalador** `.exe` (veja abaixo).
+3. Marque como **pre-release** para enviar só a quem recebe beta.
+
+Commit sozinho não vira versão: o que conta é a release. Sistemas web não têm versão: preencha o **Link**.
+
+## Apps com instalador
+
+Em **Editar**, escolha o tipo **Instalador** e preencha:
+
+| Campo | Exemplo (Conversor DAV) | Para que serve |
+|---|---|---|
+| Nome no Windows | `Conversor DAV para MP4` | Igual ao de Configurações → Aplicativos instalados. É por ele que o launcher acha o programa. |
+| Opções para instalar sem perguntas | `/S` | `/S` em geral para NSIS, `/VERYSILENT` para Inno Setup. Vazio abre o assistente. |
+
+- O launcher executa o instalador, confere no Windows se o programa apareceu e usa o desinstalador dele para remover.
+- Programas que já estavam instalados são reconhecidos, e mudanças feitas fora do launcher são percebidas.
+- Para voltar de versão, instale a versão antiga pela lista em **Mais opções**. Isso depende de o instalador aceitar.
+- Se o instalador exigir administrador, o Windows pede a confirmação. Nesses casos, prefira **Avisar e a pessoa atualiza**.
+- `.msi` ainda não é aceito.
+
+## Consultas e cache
+
+- O launcher consulta o servidor **no máximo 3 vezes por dia** (a cada 8 horas). Abrir o app de novo usa o catálogo guardado no computador.
+- O servidor lê o GitHub **no máximo 3 vezes por dia por app** e guarda as versões no banco.
+- **Verificar atualizações agora**, no launcher, ou **Verificar no GitHub**, no painel, consulta na hora. O GitHub é lido no máximo uma vez por minuto.
+- Sem apertar o botão, uma versão nova pode levar até 16 horas para aparecer: 8 do servidor mais 8 do launcher.
+- O instalador vai do GitHub direto para a máquina, com o hash conferido, sem passar pela Vercel.
+
+Cada versão fica em uma pasta própria, e uma atualização troca de pasta. Por isso o app deve gravar seus dados em `%APPDATA%`, e não ao lado do `.exe`.
+
+## Chave do GitHub vencida
+
+A chave vence na data escolhida ao criá-la. Quando isso acontecer, o painel mostra o aviso em cada app, e as versões já lidas continuam no catálogo, mas os downloads param até trocar a chave.
