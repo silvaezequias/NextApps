@@ -122,7 +122,7 @@ function mainAction(app) {
     const label = p?.stage === 'install' ? 'Instalando…' : p ? `Baixando ${p.percent}%` : 'Aguarde…';
     return h('div', { id: `busy-${app.id}`, class: 'busy' }, label, h('progress', { max: 100, value: p?.percent ?? 0 }));
   }
-  if (app.url) return h('button', { class: 'main', onclick: () => call('open', app.id) }, 'Abrir');
+  if (app.url) return h('button', { class: 'main primary', title: 'Abre no navegador', onclick: () => call('open', app.id) }, 'Abrir');
   if (!app.installed) return h('button', { class: 'main primary', onclick: () => call('install', app.id) }, 'Instalar');
   return [
     app.update && h('button', { class: 'main primary', onclick: () => call('install', app.id, app.update) }, 'Atualizar'),
@@ -151,7 +151,7 @@ async function createShortcut(app) {
   if (!(await call('shortcut', app.id, png))) notify('Atalho criado na área de trabalho.');
 }
 
-const head = (app) => h('div', { class: 'head' }, tile(app), h('div', {}, h('strong', {}, app.name), h('span', {}, app.category)));
+const head = (app, detail) => h('div', { class: 'head' }, tile(app), h('div', {}, h('strong', {}, app.name), detail && h('span', {}, detail)));
 const date = (t) => new Date(t).toLocaleDateString('pt-BR');
 const about = (app) => (app.unlisted ? 'Não está mais no catálogo da organização.' : app.description);
 const status = (app) => (app.url ? 'Web' : app.update ? h('span', { class: 'new' }, `Atualização ${app.update}`) : app.installed ? 'Instalado' : 'Disponível');
@@ -159,18 +159,33 @@ const status = (app) => (app.url ? 'Web' : app.update ? h('span', { class: 'new'
 function card(app) {
   const latest = app.releases[0];
   return h('article', { class: 'card' },
-    h('div', { class: 'strip' }, h('span', {}, app.installed ?? latest?.version ?? 'Online'), status(app)),
+    h('div', { class: 'strip' }, h('span', {}, app.url ? 'Abre no navegador' : app.installed ?? latest?.version ?? ''), status(app)),
     head(app),
     h('div', { class: 'about' }, h('p', {}, about(app)), latest && h('p', { class: 'date' }, `Publicado em ${date(latest.createdAt)} · ${size(latest.size)}`)),
     actionsOf(app));
 }
-function appTable(apps) {
+// Sempre separados por categoria; a ordenação escolhida vale dentro de cada uma.
+function byCategory(apps) {
+  const groups = new Map();
+  for (const app of apps) {
+    const name = app.category || 'Outros';
+    if (!groups.has(name)) groups.set(name, []);
+    groups.get(name).push(app);
+  }
+  return [...groups].sort(([a], [b]) => a.localeCompare(b, 'pt-BR'));
+}
+const groupTitle = (name, apps) => [name, h('span', {}, apps.length)];
+
+function appGrid(groups) {
+  return h('div', {}, groups.map(([name, apps]) => h('section', { class: 'group' }, h('h2', {}, groupTitle(name, apps)), h('div', { class: 'grid' }, apps.map(card)))));
+}
+function appTable(groups) {
   const small = { class: 'hide-small' };
   return h('table', {},
     h('thead', {}, h('tr', {}, h('th', {}, 'App'), h('th', {}, 'Situação'), h('th', small, 'Instalada'), h('th', small, 'Mais nova'), h('th', small, 'Publicada'), h('th', {}, ''))),
-    h('tbody', {}, apps.map((a) => h('tr', {},
-      h('td', {}, head(a)), h('td', {}, status(a)), h('td', small, a.installed ?? '–'), h('td', small, a.releases[0]?.version ?? '–'),
-      h('td', small, a.releases[0] ? date(a.releases[0].createdAt) : '–'), h('td', {}, actionsOf(a))))));
+    groups.map(([name, apps]) => h('tbody', {}, h('tr', {}, h('th', { class: 'group', colSpan: 6, scope: 'rowgroup' }, groupTitle(name, apps))), apps.map((a) => h('tr', {},
+      h('td', {}, head(a, about(a))), h('td', {}, status(a)), h('td', small, a.installed ?? '–'), h('td', small, a.releases[0]?.version ?? '–'),
+      h('td', small, a.releases[0] ? date(a.releases[0].createdAt) : '–'), h('td', {}, actionsOf(a)))))));
 }
 
 const FILTERS = {
@@ -184,7 +199,6 @@ function appList() {
   const byName = (a, b) => a.name.localeCompare(b.name, 'pt-BR');
   const sorts = {
     name: byName,
-    category: (a, b) => a.category.localeCompare(b.category, 'pt-BR') || byName(a, b),
     recent: (a, b) => (b.releases[0]?.createdAt ?? 0) - (a.releases[0]?.createdAt ?? 0) || byName(a, b),
   };
   const apps = view.apps.filter(FILTERS[filter][1])
@@ -196,7 +210,7 @@ function appList() {
         : view.apps.length ? 'Nenhum app aqui.'
           : view.offline ? 'Sem conexão e nenhum app instalado ainda.' : 'Ainda não há apps publicados para você nesta organização.');
   }
-  return prefs.layout === 'table' ? appTable(apps) : h('div', { class: 'grid' }, apps.map(card));
+  return prefs.layout === 'table' ? appTable(byCategory(apps)) : appGrid(byCategory(apps));
 }
 
 function bar() {
@@ -230,7 +244,7 @@ function shell() {
         h('input', { type: 'search', id: 'search', placeholder: 'Buscar app', ariaLabel: 'Buscar app', value: search,
           oninput: (e) => { search = e.target.value; list.replaceChildren(appList()); } }),
         h('select', { ariaLabel: 'Ordenar', onchange: (e) => setPref('sort', e.target.value) },
-          [['name', 'Nome'], ['category', 'Categoria'], ['recent', 'Mais recentes']].map(([v, t]) => h('option', { value: v, selected: v === prefs.sort }, t))),
+          [['name', 'Nome'], ['recent', 'Mais recentes']].map(([v, t]) => h('option', { value: v, selected: v === prefs.sort }, t))),
         h('div', { class: 'segment' }, toggle('grid', 'Ver em grade'), toggle('table', 'Ver em tabela')),
         iconButton('refresh', 'Verificar atualizações agora', async (e) => {
           const button = e.currentTarget;

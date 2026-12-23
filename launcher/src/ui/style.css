@@ -39,9 +39,15 @@ input, select { padding: 7px 10px; }
 .notice { background: var(--fill); border-left: 4px solid var(--ink); padding: 10px 14px; margin: 0 20px 14px; display: flex; align-items: center; justify-content: space-between; gap: 14px; }
 main { overflow: auto; padding: 0 20px 20px; grid-row: 3; }
 
+/* Categorias */
+section.group { margin-bottom: 32px; }
+.group h2 { font-size: 20px; margin-bottom: 12px; }
+.group h2 span, th.group span { margin-left: 8px; font-size: 13px; font-weight: 600; letter-spacing: 0; color: var(--muted); }
+th.group { position: static; width: auto; padding: 26px 0 8px; font-size: 16px; font-weight: 700; color: var(--text); }
+
 /* Grade: os cartões dividem as mesmas linhas em vez de flutuarem separados. */
-.grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); border-top: 1px solid var(--rule); border-left: 1px solid var(--rule); }
-.card { min-height: 232px; display: flex; flex-direction: column; border-right: 1px solid var(--rule); border-bottom: 1px solid var(--rule); }
+.grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); padding: 1px 0 0 1px; }
+.card { min-height: 232px; display: flex; flex-direction: column; border: 1px solid var(--rule); margin: -1px 0 0 -1px; }
 .card:hover { background: light-dark(#fafafa, #0d0d0d); }
 .card .strip { display: flex; justify-content: space-between; gap: 8px; padding: 9px 16px; border-bottom: 1px solid var(--rule); font-size: 12px; font-weight: 600; color: var(--muted); font-variant-numeric: tabular-nums; }
 .new { color: var(--text); font-weight: 700; }
