@@ -1,3 +1,5 @@
+import { markdown } from './markdown.js';
+
 const api = window.nextapps;
 const root = document.getElementById('root');
 const details = document.getElementById('details');
@@ -28,6 +30,7 @@ function h(tag, props = {}, ...children) {
   el.append(...children.flat(Infinity).filter((c) => c !== null && c !== undefined && c !== false));
   return el;
 }
+const nodes = (tree) => tree.map((n) => (typeof n === 'string' ? n : h(n.tag, {}, nodes(n.children))));
 const size = (n) => (n >= 1e6 ? `${(n / 1048576).toFixed(1).replace('.', ',')} MB` : `${Math.max(1, Math.round(n / 1024))} KB`);
 
 function notify(message) {
@@ -262,7 +265,7 @@ function renderDetails() {
       h('div', {}, h('strong', {}, r.version), r.channel === 'beta' ? ' (beta)' : '', h('span', { class: 'muted' }, ` · ${date(r.createdAt)} · ${size(r.size)}`)),
       r.version === app.installed ? h('span', { class: 'muted' }, 'Instalada')
         : h('button', { disabled: app.busy, onclick: () => call('install', app.id, r.version) }, 'Instalar'),
-      r.notes && h('p', { class: 'muted' }, r.notes))));
+      r.notes && h('div', { class: 'notes' }, nodes(markdown(r.notes))))));
 }
 
 function current() {

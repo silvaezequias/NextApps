@@ -71,5 +71,17 @@ dialog { width: 560px; max-height: 80vh; }
 dialog .head { margin-bottom: 10px; }
 dialog .row { display: flex; flex-wrap: wrap; gap: 8px; margin: 18px 0; }
 dialog .release { display: grid; grid-template-columns: 1fr auto; gap: 4px 12px; padding: 12px 0; border-top: 1px solid var(--line); align-items: center; }
-dialog .release p { white-space: pre-wrap; overflow-wrap: anywhere; }
+dialog .notes { grid-column: 1 / -1; margin-top: 8px; font-size: 13.5px; line-height: 1.55; color: var(--muted); overflow-wrap: anywhere; }
+.notes > * { margin: 0 0 10px; }
+.notes > :last-child { margin-bottom: 0; }
+.notes h3 { margin: 18px 0 6px; font-size: 13.5px; font-weight: 700; color: var(--text); }
+.notes > h3:first-child { margin-top: 0; }
+.notes strong { color: var(--text); font-weight: 600; }
+.notes ul, .notes ol { padding-left: 18px; }
+.notes li { margin-bottom: 5px; padding-left: 2px; }
+.notes li > :is(ul, ol, p) { margin: 5px 0 0; }
+.notes li::marker { color: var(--text); }
+.notes code { padding: 1px 5px; border-radius: 4px; background: var(--fill); color: var(--text); font: 12px Consolas, monospace; }
+.notes pre { padding: 10px 12px; border-radius: 8px; background: var(--fill); color: var(--text); font: 12px/1.5 Consolas, monospace; white-space: pre-wrap; }
+.notes hr { border: 0; border-top: 1px solid var(--rule); }
 @media (max-width: 860px) { .hide-small { display: none; } }

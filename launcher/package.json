@@ -1,7 +1,7 @@
 {
   "name": "nextapps-launcher",
   "productName": "NextApps",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Launcher de apps por organização e grupo",
   "author": "NextApps",
   "private": true,
