@@ -70,6 +70,20 @@ test('membro não administra, e administrador não alcança outra organização 
   assert.equal((await s.call(s.owner, 'PATCH', `/api/admin/orgs/outra-empresa/apps/${id}`, { name: 'X' })).status, 404);
 });
 
+test('a ordem das categorias e dos tipos é definida pelo administrador e chega ao launcher', async (t) => {
+  const s = await startServer(t);
+  assert.deepEqual((await s.check()).data.catalog.order, { categories: [], kinds: ['installer', 'portable', 'web'] });
+  const order = { categories: ['Suporte e TI', 'Câmeras e segurança', 'Suporte e TI'], kinds: ['web', 'installer'] };
+  assert.equal((await s.admin('PATCH', '/order', order)).status, 200);
+  const saved = { categories: ['Suporte e TI', 'Câmeras e segurança'], kinds: ['web', 'installer', 'portable'] };
+  assert.deepEqual((await s.check()).data.catalog.order, saved);
+  assert.deepEqual((await s.overview()).order, saved);
+  assert.equal((await s.admin('PATCH', '/order', { ...order, kinds: ['outro'] })).status, 400);
+  assert.equal((await s.admin('PATCH', '/order', { kinds: [] })).status, 400);
+  await s.admin('POST', '/members', { username: 'bia', name: 'Bia', password: 'senha-bia' });
+  assert.equal((await s.call(await s.login('bia', 'senha-bia'), 'PATCH', `/api/admin/orgs/${ORG}/order`, order)).status, 403);
+});
+
 test('trocar a senha ou remover a pessoa corta o acesso na hora', async (t) => {
   const s = await startServer(t);
   const { id } = (await s.admin('POST', '/members', { username: 'bia', name: 'Bia', password: 'senha-bia' })).data;

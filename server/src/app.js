@@ -5,6 +5,9 @@ import { toVersions } from './github.js';
 import { compareVersions, VERSION_RE } from './version.js';
 import { SEED_APPS, SEED_GROUP, SEED_ORG, SEED_RESTRICTED_CATEGORY } from './seed.js';
 
+// Tipos de app, na ordem usada enquanto ninguém escolhe outra no painel.
+const KINDS = ['installer', 'portable', 'web'];
+
 class HttpError extends Error {
   constructor(status, message) {
     super(message);
@@ -132,6 +135,12 @@ export function createApp({ db, github, setupCode = '', launcherRepo = LAUNCHER_
   const orgItem = async (table, org, id, label) =>
     await db.get(`SELECT * FROM ${table} WHERE id=? AND org_id=?`, id, org.id) ?? fail(404, `${label} não encontrado.`);
 
+  // Ordem escolhida no painel. O que ela não cita vai depois: tipos na ordem padrão e categorias em ordem alfabética.
+  const orderOf = (org) => {
+    const kinds = JSON.parse(org.kind_order);
+    return { categories: JSON.parse(org.category_order), kinds: [...kinds, ...KINDS.filter((k) => !kinds.includes(k))] };
+  };
+
   async function catalogOf(ctx, user) {
     const [visible, releases] = [await visibleApps(ctx, user), await releasesByApp(ctx.org, offered(ctx))];
     const apps = visible
@@ -141,7 +150,7 @@ export function createApp({ db, github, setupCode = '', launcherRepo = LAUNCHER_
         releases: app.url ? [] : (releases.get(app.id) ?? []).map(releaseView),
       }))
       .filter((app) => app.url || app.releases.length);
-    return { org: { id: ctx.org.id, slug: ctx.org.slug, name: ctx.org.name }, apps };
+    return { org: { id: ctx.org.id, slug: ctx.org.slug, name: ctx.org.name }, order: orderOf(ctx.org), apps };
   }
 
   async function saveMachine(org, user, body) {
@@ -371,7 +380,7 @@ export function createApp({ db, github, setupCode = '', launcherRepo = LAUNCHER_
     const members = await db.all(`SELECT u.id, u.username, u.name, u.is_owner, m.role, m.beta FROM memberships m
                                   JOIN users u ON u.id=m.user_id WHERE m.org_id=? ORDER BY u.name`, org.id);
     return {
-      org, groups,
+      org: { id: org.id, slug: org.slug, name: org.name }, order: orderOf(org), groups,
       launcher: { version: launcher.versions.find((v) => v.channel === 'stable')?.version ?? '', syncedAt: launcher.synced_at, syncError: launcher.sync_error },
       members: members.map((m) => ({
         id: m.id, username: m.username, name: m.name, isOwner: Boolean(m.is_owner), role: m.role, beta: Boolean(m.beta), groupIds: groupsOfUser(m.id),
@@ -384,6 +393,17 @@ export function createApp({ db, github, setupCode = '', launcherRepo = LAUNCHER_
       machines: (await db.all('SELECT * FROM machines WHERE org_id=? ORDER BY hostname', org.id))
         .map((m) => ({ hostname: m.hostname, username: m.username, seenAt: m.seen_at, launcher: m.launcher, installs: JSON.parse(m.installs) })),
     };
+  });
+  route('PATCH', '/api/admin/orgs/:slug/order', async ({ user, params, body }) => {
+    const org = await adminOrg(user, params.slug);
+    const list = (value, label, check) => {
+      if (!Array.isArray(value) || value.length > 200) fail(400, `Lista inválida: ${label}.`);
+      return JSON.stringify([...new Set(value.map(check))]);
+    };
+    await db.run('UPDATE orgs SET category_order=?, kind_order=? WHERE id=?',
+      list(body.categories, 'categorias', (c) => text(c, 'categoria', { min: 0, max: 60 })),
+      list(body.kinds, 'tipos', (k) => oneOf(k, KINDS, 'tipo')), org.id);
+    return { ok: true };
   });
   route('POST', '/api/admin/orgs/:slug/sync', async ({ user, params }) => {
     await Promise.all([syncOrg(await adminOrg(user, params.slug), true), syncLauncher(true)]);

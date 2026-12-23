@@ -576,7 +576,7 @@ export class Launcher {
     }
     return {
       ready: true, loggedIn: Boolean(this.token), self, name: this.config.name ?? '', username: this.config.username ?? '', server: this.config.server, offline: this.offline, checkedAt: this.config.checkedAt ?? null,
-      orgs: this.config.orgs ?? [], org: this.org ?? null, apps,
+      orgs: this.config.orgs ?? [], org: this.org ?? null, order: this.catalog?.order ?? null, apps,
     };
   }
 }

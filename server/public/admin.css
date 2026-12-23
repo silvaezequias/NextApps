@@ -37,3 +37,6 @@ label.check { display: flex; gap: 8px; align-items: center; font-weight: 500; }
 progress { width: 100%; }
 .app-name, .logo { display: flex; gap: 14px; align-items: center; }
 .logo label { flex: 1; }
+.sorter { list-style: none; margin: 8px 0 0; padding: 0; }
+.sorter li { display: flex; gap: 6px; align-items: center; padding: 8px 0; border-top: 1px solid var(--line); }
+.sorter span { flex: 1; }

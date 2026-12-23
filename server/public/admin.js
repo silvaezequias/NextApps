@@ -158,14 +158,49 @@ function appStatus(a) {
   return h('span', { class: 'muted' }, a.repo ? 'Nenhuma release no GitHub' : 'Sem repositório');
 }
 
+const KINDS = { installer: 'Instaladores (.exe)', portable: 'Portáteis (abrem sem instalar)', web: 'Sistemas web' };
+const kindOf = (a) => (a.url ? 'web' : a.kind);
+const categoriesInOrder = () => {
+  const used = [...new Set(data.apps.map((a) => a.category))].sort((a, b) => Number(!a) - Number(!b) || a.localeCompare(b, 'pt-BR'));
+  return [...data.order.categories.filter((c) => used.includes(c)), ...used.filter((c) => !data.order.categories.includes(c))];
+};
+// A mesma ordem que o launcher usa.
+function appsInOrder() {
+  const [categories, { kinds }] = [categoriesInOrder(), data.order];
+  return data.apps.toSorted((a, b) => categories.indexOf(a.category) - categories.indexOf(b.category)
+    || kinds.indexOf(kindOf(a)) - kinds.indexOf(kindOf(b)) || a.name.localeCompare(b.name, 'pt-BR'));
+}
+// Lista com setas para subir e descer cada item. Altera o próprio vetor recebido.
+function sorter(title, items, label) {
+  const list = h('ol', { class: 'sorter' });
+  const move = (i, step) => {
+    [items[i], items[i + step]] = [items[i + step], items[i]];
+    draw();
+    const buttons = list.children[i + step].querySelectorAll('button');
+    [...(step < 0 ? buttons : [...buttons].reverse())].find((b) => !b.disabled)?.focus();
+  };
+  const arrow = (i, step, sign, name) => h('button', {
+    type: 'button', ariaLabel: `${step < 0 ? 'Subir' : 'Descer'} ${name}`, disabled: i + step < 0 || i + step >= items.length, onclick: () => move(i, step),
+  }, sign);
+  const draw = () => list.replaceChildren(...items.map((item, i) => h('li', {}, h('span', {}, label(item)), arrow(i, -1, '↑', label(item)), arrow(i, 1, '↓', label(item)))));
+  draw();
+  return h('section', {}, h('h3', {}, title), list);
+}
+function editOrder() {
+  const [categories, kinds] = [categoriesInOrder(), [...data.order.kinds]];
+  openDialog('Ordem no launcher', formOf('Salvar', async () => { await api('PATCH', org('/order'), { categories, kinds }); await done('Ordem salva.'); },
+    sorter('Categorias', categories, (c) => c || 'Outros'), sorter('Tipos, dentro de cada categoria', kinds, (k) => KINDS[k])));
+}
+
 const tile = (app) => (app.icon ? h('img', { class: 'tile', src: app.icon, alt: '' }) : h('div', { class: 'tile', ariaHidden: 'true' }, app.name.slice(0, 1).toUpperCase()));
 
 const screens = {
   apps: () => [
     h('header', {}, h('h2', {}, 'Apps'),
       h('button', { onclick: (e) => { e.currentTarget.disabled = true; act(() => api('POST', org('/sync')), 'GitHub verificado.'); } }, 'Verificar no GitHub'),
+      data.apps.length > 1 && h('button', { onclick: editOrder }, 'Ordenar'),
       h('button', { class: 'primary', onclick: () => editApp() }, 'Novo app')),
-    table(['App', 'Categoria', 'Quem vê', 'Versão', ''], data.apps.map((a) => [
+    table(['App', 'Categoria', 'Quem vê', 'Versão', ''], appsInOrder().map((a) => [
       h('div', { class: 'app-name' }, tile(a), h('div', {}, h('strong', {}, a.name), h('div', { class: 'muted' }, a.description))), a.category, groupNames(a.groupIds, 'Todos'),
       h('div', {}, appStatus(a), a.syncError && h('div', { class: 'error' }, a.syncError)),
       h('div', { class: 'buttons' }, a.repo && h('button', { onclick: () => releases(a.id) }, 'Versões'), h('button', { onclick: () => editApp(a) }, 'Editar')),

@@ -164,17 +164,23 @@ function card(app) {
     h('div', { class: 'about' }, h('p', {}, about(app)), latest && h('p', { class: 'date' }, `Publicado em ${date(latest.createdAt)} · ${size(latest.size)}`)),
     actionsOf(app));
 }
-// Sempre separados por categoria; a ordenação escolhida vale dentro de cada uma.
+// Posição na ordem definida no painel; o que ela não cita vai para o fim.
+const rank = (list, item) => { const i = (list ?? []).indexOf(item); return i < 0 ? Infinity : i; };
+const compare = (a, b) => (a === b ? 0 : a - b);
+const kindOf = (app) => (app.url ? 'web' : app.kind);
+
+// Sempre separados por categoria; a ordenação escolhida vale dentro de cada tipo de app.
 function byCategory(apps) {
   const groups = new Map();
   for (const app of apps) {
-    const name = app.category || 'Outros';
+    const name = app.category ?? '';
     if (!groups.has(name)) groups.set(name, []);
     groups.get(name).push(app);
   }
-  return [...groups].sort(([a], [b]) => a.localeCompare(b, 'pt-BR'));
+  const order = view.order?.categories;
+  return [...groups].sort(([a], [b]) => compare(rank(order, a), rank(order, b)) || Number(!a) - Number(!b) || a.localeCompare(b, 'pt-BR'));
 }
-const groupTitle = (name, apps) => [name, h('span', {}, apps.length)];
+const groupTitle = (name, apps) => [name || 'Outros', h('span', {}, apps.length)];
 
 function appGrid(groups) {
   return h('div', {}, groups.map(([name, apps]) => h('section', { class: 'group' }, h('h2', {}, groupTitle(name, apps)), h('div', { class: 'grid' }, apps.map(card)))));
@@ -203,7 +209,7 @@ function appList() {
   };
   const apps = view.apps.filter(FILTERS[filter][1])
     .filter((a) => `${a.name} ${a.description} ${a.category}`.toLowerCase().includes(term))
-    .sort(sorts[prefs.sort] ?? byName);
+    .sort((a, b) => compare(rank(view.order?.kinds, kindOf(a)), rank(view.order?.kinds, kindOf(b))) || (sorts[prefs.sort] ?? byName)(a, b));
   if (!apps.length) {
     return h('p', { class: 'empty muted' }, term ? 'Nenhum app encontrado com essa busca.'
       : filter === 'updates' ? 'Tudo atualizado.'
