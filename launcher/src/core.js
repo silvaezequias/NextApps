@@ -4,6 +4,7 @@
 //            <root>/state.json   o que está instalado
 //            <root>/catalog.json última resposta do servidor (cache)
 //            <root>/apps/<org>/<app>/<versão>/   uma pasta por versão
+//            <root>/update/      instalador da próxima versão do próprio NextApps
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
@@ -20,6 +21,8 @@ const run = promisify(execFile);
 const CHECK_EVERY = 8 * 3600_000;
 const RETRY_ERROR = 3600_000;
 const RETRY_OFFLINE = 15 * 60_000;
+// Se a troca do próprio NextApps não der certo, só tenta sozinho de novo no dia seguinte.
+const SELF_RETRY = 24 * 3600_000;
 const UUID_RE = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 
 const PRIVATE_HOST = /^(localhost|127\.\d+\.\d+\.\d+|10\.\d+\.\d+\.\d+|192\.168\.\d+\.\d+|172\.(1[6-9]|2\d|3[01])\.\d+\.\d+|[a-z0-9-]+|[a-z0-9.-]+\.(local|lan))$/i;
@@ -75,8 +78,10 @@ export function updateFor(install, releases) {
 }
 
 export class Launcher {
-  constructor({ root, fetch = globalThis.fetch, protect = (s) => s, unprotect = (s) => s, onProgress = () => {}, programs = installedPrograms }) {
-    Object.assign(this, { root, fetch, protect, unprotect, onProgress, programs });
+  constructor({ root, fetch = globalThis.fetch, protect = (s) => s, unprotect = (s) => s, onProgress = () => {}, programs = installedPrograms, version = null }) {
+    // Sem "version" (rodando pelo código-fonte), o launcher não atualiza a si mesmo.
+    Object.assign(this, { root, fetch, protect, unprotect, onProgress, programs, version });
+    this.updateDir = path.join(root, 'update');
     this.appsDir = path.join(root, 'apps');
     this.tmpDir = path.join(root, 'tmp');
     fs.rmSync(this.tmpDir, { recursive: true, force: true });
@@ -99,6 +104,8 @@ export class Launcher {
     this.offline = false;
     this.busy = new Set();
     for (const key of Object.keys(this.state.installs)) this.cleanup(key);
+    this.selfReady = null;
+    this.cleanSelf();
   }
 
   saveConfig() { writeJson(path.join(this.root, 'config.json'), this.config); }
@@ -181,11 +188,12 @@ export class Launcher {
     if (!this.token) return;
     const slug = this.config.org;
     try {
-      const { catalog, ...profile } = await this.json('/api/check', { method: 'POST', body: { org: slug, force, ...this.machine() } });
+      const { catalog, launcher, ...profile } = await this.json('/api/check', { method: 'POST', body: { org: slug, force, ...this.machine() } });
       if (slug !== this.config.org) return; // trocou de organização enquanto esperava
       this.setProfile(profile);
       this.setCatalog(catalog);
       this.offline = false;
+      this.config.launcher = launcher ?? null;
       this.config.checkedAt = Date.now();
       this.scheduleCheck(CHECK_EVERY);
       if (await this.syncInstalled()) await this.report();
@@ -199,7 +207,7 @@ export class Launcher {
     const installs = Object.values(this.state.installs)
       .filter((i) => i.orgId === this.org?.id)
       .map((i) => ({ appId: i.appId, version: i.version }));
-    return { machineId: this.config.machineId, hostname: os.hostname(), installs };
+    return { machineId: this.config.machineId, hostname: os.hostname(), installs, ...(this.version && { launcher: this.version }) };
   }
   // Atualiza o inventário do administrador logo depois de instalar, voltar ou remover.
   async report() {
@@ -226,9 +234,9 @@ export class Launcher {
     }
   }
 
-  async download(release, file, onProgress) {
+  async download(release, file, onProgress, from = `/api/orgs/${this.org.slug}/releases/${encodeURIComponent(release.id)}/file`) {
     // O servidor dá um endereço temporário, e o arquivo vem direto do GitHub. A sessão não vai junto.
-    const { url } = await this.json(`/api/orgs/${this.org.slug}/releases/${encodeURIComponent(release.id)}/file`);
+    const { url } = await this.json(from);
     const res = await this.fetch(url).catch(() => null);
     if (!res?.ok) throw new Error('Não foi possível baixar o arquivo do GitHub. Tente de novo.');
     const hash = createHash('sha256');
@@ -435,6 +443,80 @@ export class Launcher {
     return file;
   }
 
+  // ---------- o próprio NextApps ----------
+  // A versão mais nova que a instalada, se houver. Nunca volta para uma anterior.
+  get selfRelease() {
+    const r = this.config.launcher;
+    return this.version && r && VERSION_RE.test(r.version) && compareVersions(r.version, this.version) > 0 ? r : null;
+  }
+  selfFile(version) { return path.join(this.updateDir, `NextApps-Setup-${version}.exe`); }
+  // Apaga instaladores que não servem mais.
+  cleanSelf() {
+    const keep = this.selfRelease && path.basename(this.selfFile(this.selfRelease.version));
+    if (!fs.existsSync(this.updateDir)) return;
+    for (const name of fs.readdirSync(this.updateDir)) {
+      if (name === keep) continue;
+      try {
+        fs.rmSync(path.join(this.updateDir, name), { force: true });
+      } catch { /* ainda em uso: fica para a próxima */ }
+    }
+  }
+  // Deixa o instalador da nova versão baixado e conferido. Devolve se está pronto para aplicar.
+  prepareSelf() {
+    this.selfJob ??= this.fetchSelf().finally(() => { this.selfJob = null; });
+    return this.selfJob;
+  }
+  async fetchSelf() {
+    const release = this.selfRelease;
+    if (!release) { this.selfReady = null; return false; }
+    if (this.selfReady === release.version) return true;
+    const file = this.selfFile(release.version);
+    if (!(await matches(file, release.sha256))) {
+      if (!this.token) return false;
+      this.cleanSelf();
+      const tmp = path.join(this.tmpDir, randomUUID());
+      try {
+        await this.download(release, tmp, () => {}, `/api/launcher/${release.version}/file`);
+        fs.mkdirSync(this.updateDir, { recursive: true });
+        fs.rmSync(file, { force: true });
+        await renameRetry(tmp, file);
+      } finally {
+        fs.rmSync(tmp, { force: true });
+      }
+    }
+    this.selfReady = release.version;
+    return true;
+  }
+  // Pode trocar sozinho agora? Não no meio de uma instalação, nem de novo logo depois de uma troca que falhou.
+  get selfCanApply() {
+    const tried = this.config.selfUpdate;
+    const again = tried?.version === this.selfReady && Math.abs(Date.now() - tried.at) < SELF_RETRY;
+    return Boolean(this.selfReady && this.selfReady === this.selfRelease?.version && !this.busy.size && !again);
+  }
+  // Confere o arquivo outra vez, anota a tentativa e devolve o instalador a executar.
+  async takeSelf({ hidden = false } = {}) {
+    const release = this.selfRelease;
+    if (!release || this.selfReady !== release.version) throw new Error('A atualização do NextApps ainda não terminou de baixar.');
+    if (this.busy.size) throw new Error('Espere a instalação em andamento terminar.');
+    const file = this.selfFile(release.version);
+    if (!(await matches(file, release.sha256))) {
+      this.selfReady = null;
+      throw new Error('O arquivo da atualização foi alterado ou sumiu. Verifique as atualizações de novo.');
+    }
+    if (this.busy.size) throw new Error('Espere a instalação em andamento terminar.');
+    this.config.selfUpdate = { version: release.version, at: Date.now(), hidden };
+    this.saveConfig();
+    return file;
+  }
+  // Na primeira abertura depois da troca, diz se a janela deve continuar escondida, como estava.
+  finishSelf() {
+    const done = this.config.selfUpdate;
+    if (!done || done.version !== this.version) return false;
+    delete this.config.selfUpdate;
+    this.saveConfig();
+    return done.hidden;
+  }
+
   // Aplica as atualizações dos apps marcados como automáticos.
   async autoUpdate(install = (id, version) => this.installApp(id, version)) {
     const errors = [];
@@ -447,7 +529,8 @@ export class Launcher {
   }
 
   view() {
-    if (!this.token) return { loggedIn: false, server: this.config.server ?? '', username: this.config.username ?? '' };
+    const self = { version: this.version, update: this.selfReady && this.selfRelease ? this.selfReady : null };
+    if (!this.token) return { loggedIn: false, self, server: this.config.server ?? '', username: this.config.username ?? '' };
     const apps = (this.catalog?.apps ?? []).map((a) => {
       const i = this.install(a.id);
       return {
@@ -467,7 +550,7 @@ export class Launcher {
       });
     }
     return {
-      loggedIn: true, name: this.config.name, server: this.config.server, offline: this.offline, checkedAt: this.config.checkedAt ?? null,
+      loggedIn: true, self, name: this.config.name, server: this.config.server, offline: this.offline, checkedAt: this.config.checkedAt ?? null,
       orgs: this.config.orgs ?? [], org: this.org ?? null, apps,
     };
   }
@@ -478,6 +561,13 @@ function programExe(program, entry) {
   if (entry && program.location) return path.join(program.location.replaceAll('"', ''), entry);
   const icon = program.icon.replaceAll('"', '').replace(/,\s*-?\d+$/, '');
   return /\.exe$/i.test(icon) && !/^unins|^uninst/i.test(path.basename(icon)) ? icon : '';
+}
+
+async function matches(file, sha256) {
+  if (!fs.existsSync(file)) return false;
+  const hash = createHash('sha256');
+  await pipeline(fs.createReadStream(file), hash);
+  return hash.digest('hex') === sha256;
 }
 
 // O antivírus costuma segurar por instantes arquivos recém-gravados.

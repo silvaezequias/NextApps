@@ -208,9 +208,13 @@ function shell() {
           if (!(await call('refresh'))) notify(view.offline ? 'Sem conexão com o servidor.' : view.apps.some((a) => a.update) ? 'Há atualizações disponíveis.' : 'Tudo atualizado.');
           button.disabled = false;
         }))),
-    view.offline && h('p', { class: 'notice' }, 'Sem conexão com o servidor. Os apps instalados continuam funcionando.'),
+    (view.offline || view.self.update) && h('div', { class: 'notices' },
+      view.offline && h('p', { class: 'notice' }, 'Sem conexão com o servidor. Os apps instalados continuam funcionando.'),
+      view.self.update && h('div', { class: 'notice' },
+        h('span', {}, `O NextApps ${view.self.update} está pronto. Ele se atualiza sozinho quando você fechar esta janela.`),
+        h('button', { class: 'primary', onclick: async (e) => { e.currentTarget.disabled = true; await call('updateSelf'); } }, 'Atualizar agora'))),
     list,
-    h('footer', { class: 'status' }, h('span', { id: 'checked' }, checkedText()), h('span', {}, view.server.replace(/^https?:\/\//, ''))));
+    h('footer', { class: 'status' }, h('span', { id: 'checked' }, checkedText()), h('span', {}, `${view.self.version ? `NextApps ${view.self.version} · ` : ''}${view.server.replace(/^https?:\/\//, '')}`)));
 }
 
 function openDetails(id) {

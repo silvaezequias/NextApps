@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, net, safeStorage, shell, Tray } from 'electron';
 import { Launcher } from './core.js';
+import { replaceSelf } from './windows.js';
 
 // Só olha o relógio: quem decide se já é hora de consultar o servidor é core.due.
 const TICK = 15 * 60_000;
@@ -13,6 +14,7 @@ let win;
 let tray;
 let core;
 let quitting = false;
+let updating = false;
 
 const send = (channel, data) => win && !win.isDestroyed() && win.webContents.send(channel, data);
 const pushView = () => send('view', core.view());
@@ -63,12 +65,36 @@ async function changeVersion(appId, fn) {
   if (had && core.install(appId)?.exe !== '') writeShortcut(appId);
 }
 
+// ---------- atualização do próprio NextApps ----------
+// O instalador roda à parte, com o NextApps fechado, e a versão nova abre no fim.
+async function applySelf(hidden) {
+  if (updating) return;
+  updating = true;
+  try {
+    await replaceSelf(await core.takeSelf({ hidden }), process.execPath);
+    app.quit();
+  } catch (e) {
+    updating = false;
+    throw e;
+  }
+}
+// Baixa em segundo plano e troca sozinho quando a janela está fechada. Com ela aberta, só avisa.
+async function updateSelf() {
+  try {
+    if (await core.prepareSelf()) pushView();
+    if (core.selfCanApply && !win.isVisible()) await applySelf(true);
+  } catch (e) {
+    console.error('Atualização do NextApps:', e.message);
+  }
+}
+
 const actions = {
   view: () => {},
   login: (data) => core.login(data),
   logout: () => core.logout(),
   selectOrg: (slug) => core.selectOrg(slug),
-  refresh: async () => { await core.refresh({ force: true }); await core.autoUpdate(actions.install); },
+  refresh: async () => { await core.refresh({ force: true }); updateSelf(); await core.autoUpdate(actions.install); },
+  updateSelf: () => applySelf(false),
   install: (id, version) => changeVersion(id, () => core.installApp(id, version)),
   rollback: (id) => changeVersion(id, () => core.rollback(id)),
   uninstall: async (id) => {
@@ -111,12 +137,13 @@ ipcMain.handle('call', async (_e, action, ...args) => {
 });
 
 async function check({ force = false } = {}) {
-  if (!force && !core.due) return;
+  if (!force && !core.due) return updateSelf();
   try {
     await core.refresh({ force });
     await core.autoUpdate(actions.install);
   } catch { /* core.due diz quando tentar de novo */ }
   pushView();
+  await updateSelf();
 }
 
 function show() {
@@ -132,11 +159,13 @@ else {
   app.whenReady().then(() => {
     core = new Launcher({
       root,
+      version: app.isPackaged ? app.getVersion() : null,
       fetch: (url, init) => net.fetch(url, init),
       protect: (s) => safeStorage.encryptString(s).toString('base64'),
       unprotect: (s) => safeStorage.decryptString(Buffer.from(s, 'base64')),
       onProgress: (p) => send('progress', p),
     });
+    const startHidden = core.finishSelf();
     Menu.setApplicationMenu(null);
     const icon = nativeImage.createFromPath(path.join(import.meta.dirname, 'ui', 'icon.png'));
     win = new BrowserWindow({
@@ -146,12 +175,13 @@ else {
     });
     win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
     win.webContents.on('will-navigate', (e) => e.preventDefault());
-    win.once('ready-to-show', () => win.show());
+    if (!startHidden) win.once('ready-to-show', () => win.show());
     // Fechar a janela mantém o launcher na bandeja, cuidando das atualizações.
     win.on('close', (e) => {
       if (quitting) return;
       e.preventDefault();
       win.hide();
+      updateSelf();
     });
     win.loadFile(path.join(import.meta.dirname, 'ui', 'index.html'));
 
@@ -165,6 +195,6 @@ else {
     ]));
     tray.on('click', show);
     core.syncInstalled().then((changed) => { if (changed) pushView(); }).finally(() => check());
-    setInterval(check, TICK);
+    setInterval(() => check(), TICK);
   });
 }

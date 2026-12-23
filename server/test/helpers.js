@@ -54,7 +54,7 @@ export async function startServer(t) {
   await db.migrate();
   let ahead = 0;
   const wait = (ms) => { ahead += ms; };
-  const app = createApp({ db, github: githubClient({ token: 'chave', base: gh.base }), setupCode: 'ABC123', now: () => Date.now() + ahead });
+  const app = createApp({ db, github: githubClient({ token: 'chave', base: gh.base }), setupCode: 'ABC123', launcherRepo: 'acme/nextapps', now: () => Date.now() + ahead });
   const server = localServer(app);
   const base = await listen(server);
   let up = true;

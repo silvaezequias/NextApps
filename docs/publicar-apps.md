@@ -39,3 +39,25 @@ Cada versão fica em uma pasta própria, e uma atualização troca de pasta. Por
 ## Chave do GitHub vencida
 
 A chave vence na data escolhida ao criá-la. Quando isso acontecer, o painel mostra o aviso em cada app, e as versões já lidas continuam no catálogo, mas os downloads param até trocar a chave.
+
+## Lançar uma versão do NextApps
+
+O NextApps se atualiza pelas releases deste repositório. Precisa do [Node.js](https://nodejs.org) 24 ou mais novo.
+
+1. Aumente `version` em `launcher/package.json` (ex.: `0.2.0`).
+2. Gere o instalador, que sai em `launcher/dist`:
+
+   ```powershell
+   cd launcher
+   npm install
+   npm run dist
+   ```
+
+3. Crie a release com a mesma versão na tag (`v0.2.0`) e anexe o `NextApps-Setup-0.2.0.exe`, sem mudar o nome.
+
+- Cada computador baixa a versão nova em segundo plano e confere o hash. A troca acontece quando a janela do NextApps está fechada, ou na hora pelo botão **Atualizar agora**.
+- Marque como **pre-release** para testar antes só com quem recebe beta.
+- O NextApps nunca volta sozinho para uma versão anterior. Para corrigir uma versão com defeito, lance outra com número maior.
+- Se a troca falhar, a nova tentativa automática é no dia seguinte.
+- O painel mostra a versão do NextApps de cada computador em **Máquinas**.
+- Se der erro em `StdUtils.nsh` ao gerar, mova o projeto para um caminho mais curto, como `C:\projetos\NextApps`.

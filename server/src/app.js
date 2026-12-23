@@ -74,8 +74,11 @@ function repoName(value) {
 export const SYNC_EVERY = 8 * 3600_000;
 const SYNC_GAP = 60_000;
 const SYNC_RETRY = 30 * 60_000;
+// O próprio NextApps também vem das releases do GitHub.
+const LAUNCHER_REPO = 'silvaezequias/NextApps';
+const LAUNCHER_FILE = { kind: 'installer', asset: 'nextapps-setup', entry: '' };
 
-export function createApp({ db, github, setupCode = '', now = Date.now }) {
+export function createApp({ db, github, setupCode = '', launcherRepo = LAUNCHER_REPO, now = Date.now }) {
   const limiter = loginLimiter(db);
   const needsSetup = async (on = db) => !(await on.get('SELECT 1 AS x FROM users LIMIT 1'));
 
@@ -139,9 +142,11 @@ export function createApp({ db, github, setupCode = '', now = Date.now }) {
       .filter((i) => known.has(i?.appId) && VERSION_RE.test(i?.version))
       .slice(0, 500)
       .map((i) => ({ appId: i.appId, version: i.version }));
-    await db.run(`INSERT INTO machines VALUES (?,?,?,?,?,?) ON CONFLICT (org_id, machine_id) DO UPDATE SET
-            hostname=excluded.hostname, username=excluded.username, installs=excluded.installs, seen_at=excluded.seen_at`,
-      org.id, machineId, hostname, user.username, JSON.stringify(installs), now());
+    const launcher = VERSION_RE.test(body.launcher) ? body.launcher : '';
+    await db.run(`INSERT INTO machines (org_id,machine_id,hostname,username,installs,seen_at,launcher) VALUES (?,?,?,?,?,?,?)
+            ON CONFLICT (org_id, machine_id) DO UPDATE SET hostname=excluded.hostname, username=excluded.username,
+            installs=excluded.installs, seen_at=excluded.seen_at, launcher=excluded.launcher`,
+      org.id, machineId, hostname, user.username, JSON.stringify(installs), now(), launcher);
   }
 
   async function checkGroups(org, ids) {
@@ -192,6 +197,32 @@ export function createApp({ db, github, setupCode = '', now = Date.now }) {
     const app = await db.get(`UPDATE apps SET synced_at=? WHERE id=? AND repo<>'' RETURNING *`, now(), id);
     if (app) await syncApp(app);
     return (await db.get('SELECT sync_error FROM apps WHERE id=?', id)).sync_error;
+  }
+
+  // Versões do próprio launcher, com os mesmos limites de leitura dos apps.
+  async function syncLauncher(force) {
+    const row = await db.get('UPDATE launcher SET synced_at=? WHERE id=1 AND synced_at<=? RETURNING *', now(), now() - (force ? SYNC_GAP : SYNC_EVERY));
+    if (!row) return;
+    try {
+      const { changed, etag, list } = await github.releases(launcherRepo, row.etag);
+      if (!changed) return await db.run(`UPDATE launcher SET sync_error='' WHERE id=1`);
+      const { versions, problems } = toVersions(list, LAUNCHER_FILE);
+      versions.sort((a, b) => compareVersions(b.version, a.version));
+      await db.run('UPDATE launcher SET etag=?, sync_error=?, versions=? WHERE id=1',
+        problems.length ? '' : etag, problems.slice(0, 5).join('; '), JSON.stringify(versions));
+    } catch (e) {
+      console.error('GitHub (NextApps):', e.message);
+      await db.run('UPDATE launcher SET sync_error=?, synced_at=? WHERE id=1', e.message.slice(0, 300), now() - SYNC_EVERY + SYNC_RETRY);
+    }
+  }
+  const launcherRow = async () => {
+    const row = await db.get('SELECT * FROM launcher WHERE id=1');
+    return { ...row, versions: JSON.parse(row.versions) };
+  };
+  // A mais nova que a pessoa pode receber: beta só para quem recebe beta.
+  async function launcherFor(beta) {
+    const v = (await launcherRow()).versions.find((x) => x.channel === 'stable' || beta);
+    return v ? { version: v.version, sha256: v.sha256, size: v.size, createdAt: v.createdAt } : null;
   }
 
   // ---------- rotas ----------
@@ -255,9 +286,20 @@ export function createApp({ db, github, setupCode = '', now = Date.now }) {
     const slug = (me.orgs.find((o) => o.slug === body.org) ?? me.orgs[0])?.slug;
     if (!slug) return { ...me, catalog: null };
     const ctx = await orgFor(user, slug);
-    await syncOrg(ctx.org, body.force === true);
+    await Promise.all([syncOrg(ctx.org, body.force === true), syncLauncher(body.force === true)]);
     await saveMachine(ctx.org, user, body);
-    return { ...me, catalog: await catalogOf(ctx, user) };
+    return { ...me, catalog: await catalogOf(ctx, user), launcher: await launcherFor(ctx.beta) };
+  });
+
+  route('GET', '/api/launcher/:version/file', async ({ params }) => {
+    const v = (await launcherRow()).versions.find((x) => x.version === params.version);
+    if (!v) fail(404, 'Versão não encontrada.');
+    try {
+      return { url: await github.assetUrl(launcherRepo, v.assetId) };
+    } catch (e) {
+      console.error('GitHub (NextApps):', e.message);
+      fail(502, 'Não foi possível buscar o arquivo no GitHub. Tente de novo em instantes.');
+    }
   });
 
   route('POST', '/api/orgs/:slug/report', async ({ user, params, body }) => {
@@ -300,10 +342,12 @@ export function createApp({ db, github, setupCode = '', now = Date.now }) {
     const groupsOfUser = idsBy(await db.all('SELECT x.* FROM group_users x JOIN groups g ON g.id=x.group_id WHERE g.org_id=?', org.id), 'user_id');
     const groupsOfApp = idsBy(await db.all('SELECT x.* FROM app_groups x JOIN groups g ON g.id=x.group_id WHERE g.org_id=?', org.id), 'app_id');
     const releases = await releasesByApp(org);
+    const launcher = await launcherRow();
     const members = await db.all(`SELECT u.id, u.username, u.name, u.is_owner, m.role, m.beta FROM memberships m
                                   JOIN users u ON u.id=m.user_id WHERE m.org_id=? ORDER BY u.name`, org.id);
     return {
       org, groups,
+      launcher: { version: launcher.versions.find((v) => v.channel === 'stable')?.version ?? '', syncedAt: launcher.synced_at, syncError: launcher.sync_error },
       members: members.map((m) => ({
         id: m.id, username: m.username, name: m.name, isOwner: Boolean(m.is_owner), role: m.role, beta: Boolean(m.beta), groupIds: groupsOfUser(m.id),
       })),
@@ -313,11 +357,11 @@ export function createApp({ db, github, setupCode = '', now = Date.now }) {
         releases: (releases.get(a.id) ?? []).map((r) => ({ ...releaseView(r), active: Boolean(r.active) })),
       })),
       machines: (await db.all('SELECT * FROM machines WHERE org_id=? ORDER BY hostname', org.id))
-        .map((m) => ({ hostname: m.hostname, username: m.username, seenAt: m.seen_at, installs: JSON.parse(m.installs) })),
+        .map((m) => ({ hostname: m.hostname, username: m.username, seenAt: m.seen_at, launcher: m.launcher, installs: JSON.parse(m.installs) })),
     };
   });
   route('POST', '/api/admin/orgs/:slug/sync', async ({ user, params }) => {
-    await syncOrg(await adminOrg(user, params.slug), true);
+    await Promise.all([syncOrg(await adminOrg(user, params.slug), true), syncLauncher(true)]);
     return { ok: true };
   });
 

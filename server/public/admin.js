@@ -188,8 +188,10 @@ const screens = {
   ],
   machines: () => [
     h('header', {}, h('h2', {}, 'Máquinas')),
-    table(['Computador', 'Usuário', 'Apps instalados', 'Visto em'], data.machines.map((m) => [
-      h('strong', {}, m.hostname), m.username,
+    h('p', { class: 'muted' }, data.launcher.version ? `Versão mais nova do NextApps: ${data.launcher.version}. Os computadores se atualizam sozinhos.` : 'Nenhuma versão do NextApps foi lida do GitHub ainda.'),
+    data.launcher.syncError && h('p', { class: 'error' }, `Releases do NextApps: ${data.launcher.syncError}`),
+    table(['Computador', 'Usuário', 'NextApps', 'Apps instalados', 'Visto em'], data.machines.map((m) => [
+      h('strong', {}, m.hostname), m.username, m.launcher || '–',
       m.installs.map((i) => `${data.apps.find((a) => a.id === i.appId)?.name ?? 'App excluído'} ${i.version}`).join(', ') || 'Nenhum',
       new Date(m.seenAt).toLocaleString('pt-BR'),
     ]), 'Nenhum computador conectou ainda.'),

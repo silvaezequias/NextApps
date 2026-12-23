@@ -171,3 +171,30 @@ test('todo app inicial tem logo, e só imagens são aceitas', async (t) => {
   assert.equal((await s.admin('PATCH', `/apps/${apps[0].id}`, { icon: 'data:text/html;base64,AAAA' })).status, 400);
   assert.equal((await s.admin('PATCH', `/apps/${apps[0].id}`, { icon: 'data:image/png;base64,AAAA' })).status, 200);
 });
+
+test('entrega a versão mais nova do próprio NextApps e guarda qual cada máquina usa', async (t) => {
+  const s = await startServer(t);
+  const latest = async (extra) => (await s.check(s.owner, extra)).data.launcher;
+  s.gh.release('acme/nextapps', 'v0.9.0', { 'NextApps-Setup-0.9.0.exe': exe('nove') });
+  s.gh.release('acme/nextapps', 'v0.10.0', { 'outro.exe': exe('outro'), 'NextApps-Setup-0.10.0.exe': exe('dez') });
+  s.gh.release('acme/nextapps', 'v0.11.0', { 'NextApps-Setup-0.11.0.exe': exe('beta') }, { prerelease: true });
+  assert.equal((await latest({ launcher: '0.9.0' })).version, '0.10.0');
+  assert.equal((await s.overview()).machines[0].launcher, '0.9.0');
+
+  const { url } = (await s.call(s.owner, 'GET', '/api/launcher/0.10.0/file')).data;
+  assert.deepEqual(Buffer.from(await (await fetch(url)).arrayBuffer()), exe('dez'));
+  assert.equal((await s.call(null, 'GET', '/api/launcher/0.10.0/file')).status, 401);
+  assert.equal((await s.call(s.owner, 'GET', '/api/launcher/9.9.9/file')).status, 404);
+
+  // Mesmo limite dos apps: sem o botão, só relê depois de 8 horas.
+  s.gh.release('acme/nextapps', 'v0.12.0', { 'NextApps-Setup-0.12.0.exe': exe('doze') });
+  assert.equal((await latest()).version, '0.10.0');
+  s.wait(s.SYNC_EVERY);
+  assert.equal((await latest()).version, '0.12.0');
+
+  // Com o GitHub fora do ar, vale o que já foi lido.
+  s.gh.down = true;
+  s.wait(s.SYNC_EVERY);
+  assert.equal((await latest()).version, '0.12.0');
+  assert.match((await s.overview()).launcher.syncError, /GitHub/);
+});

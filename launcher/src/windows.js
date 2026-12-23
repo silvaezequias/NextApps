@@ -51,6 +51,23 @@ if ($env:NEXTAPPS_ARGS) { $a.ArgumentList = $env:NEXTAPPS_ARGS }
 try { $p = Start-Process @a -ErrorAction Stop } catch { exit 1223 }
 $null = $p.Handle; $p.WaitForExit(); exit $p.ExitCode`;
 
+// Troca o próprio NextApps: roda o instalador e abre o programa de novo, tenha dado certo ou não.
+// Sem aspas duplas: o texto vai inteiro na linha de comando.
+const REPLACE = `try { $p = Start-Process -FilePath $env:NEXTAPPS_FILE -ArgumentList '--updated', '/S' -PassThru -ErrorAction Stop
+  $null = $p.Handle; $p.WaitForExit() } catch { }
+Start-Process -FilePath $env:NEXTAPPS_EXE`;
+// Um processo filho direto morre junto com o NextApps, e o PowerShell não abre com "detached".
+// Por isso o filho só abre um segundo PowerShell, que continua vivo sozinho.
+const LAUNCH = 'Start-Process -FilePath $env:NEXTAPPS_SHELL -ArgumentList $env:NEXTAPPS_REPLACE -WindowStyle Hidden -ErrorAction Stop';
+export async function replaceSelf(setup, exe) {
+  // A pasta de trabalho não pode ser a do programa, que vai ser substituída.
+  const code = await wait(spawn(POWERSHELL, ['-NoProfile', '-NonInteractive', '-Command', LAUNCH], {
+    cwd: path.dirname(setup), windowsHide: true, stdio: 'ignore',
+    env: { ...process.env, NEXTAPPS_FILE: setup, NEXTAPPS_EXE: exe, NEXTAPPS_SHELL: POWERSHELL, NEXTAPPS_REPLACE: `-NoProfile -NonInteractive -Command "${REPLACE}"` },
+  }));
+  if (code !== 0) throw new Error('Não foi possível iniciar a atualização do NextApps.');
+}
+
 export async function runProgram(file, args) {
   try {
     // Os argumentos vão como estão no registro, então as aspas do caminho ficam por nossa conta.
