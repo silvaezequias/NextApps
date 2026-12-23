@@ -2,12 +2,18 @@
 import { VERSION_RE } from './version.js';
 
 export function githubClient({ token = '', base = 'https://api.github.com' } = {}) {
+  const key = token.trim();
+  const send = (path, headers, auth) => fetch(base + path, {
+    headers: { 'user-agent': 'NextApps', 'x-github-api-version': '2022-11-28', ...(auth && { authorization: `Bearer ${auth}` }), ...headers },
+    redirect: 'manual', signal: AbortSignal.timeout(10_000),
+  }).catch(() => { throw new Error('O GitHub não respondeu.'); });
   const request = async (path, headers) => {
-    const res = await fetch(base + path, {
-      headers: { 'user-agent': 'NextApps', 'x-github-api-version': '2022-11-28', ...(token && { authorization: `Bearer ${token}` }), ...headers },
-      redirect: 'manual', signal: AbortSignal.timeout(10_000),
-    }).catch(() => { throw new Error('O GitHub não respondeu.'); });
-    if (res.status === 401) throw new Error('A chave do GitHub é inválida ou venceu.');
+    let res = await send(path, headers, key);
+    if (res.status === 401) {
+      // Chave inválida ou vencida: os repositórios públicos continuam funcionando sem ela.
+      if (key) res = await send(path, headers);
+      if (!key || res.status >= 400) throw new Error('A chave do GitHub é inválida ou venceu.');
+    }
     if (res.status === 403 || res.status === 429) throw new Error('O GitHub recusou a consulta: limite atingido ou chave sem permissão.');
     if (res.status === 404) throw new Error('Não encontrado no GitHub, ou a chave não tem acesso a este repositório.');
     if (res.status >= 400) throw new Error(`O GitHub respondeu com erro ${res.status}.`);
