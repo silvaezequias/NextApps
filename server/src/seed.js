@@ -16,7 +16,7 @@ export const SEED_APPS = [
   [TI, 'ConnectPrime', 'Rastreamento e bloqueio de sites na rede da empresa.'],
   [TI, 'Gerenciador de impressoras', 'Instalação e gestão das impressoras da rede.'],
   [TI, 'Acesso Remoto FCerta', 'Acesso remoto ao sistema FCerta.'],
-  [TI, 'PrimePhone', 'Telefonia da empresa.'],
+  [TI, 'PrimeFone', 'Telefonia da empresa.'],
   [TI, 'Configuração do Windows Server', 'Scripts e ferramentas do servidor.'],
   [INV, 'Gestão de equipamentos', 'Cadastro de equipamentos com etiquetas e histórico.'],
   [INV, 'Periféricos por localização', 'Inventário de periféricos por setor.'],

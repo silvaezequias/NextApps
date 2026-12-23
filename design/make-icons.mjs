@@ -16,7 +16,7 @@ const icons = {
   connectprime: [shape(W, 'M32 9L12 16v15c0 12 9 19 20 24z'), shape(G, 'M32 9l20 7v15c0 12-9 19-20 24z'), rect(K, 21, 27, 22, 7, 3.5)],
   'gerenciador-de-impressoras': [rect(G, 19, 9, 26, 18, 4), rect(W, 9, 21, 46, 24, 7), rect(K, 16, 34, 32, 14, 3), rect(G, 19, 37, 26, 18, 4), circle(K, 47, 28, 2.5)],
   'acesso-remoto-fcerta': [rect(W, 9, 11, 46, 32, 7), rect(G, 20, 47, 24, 6, 3), shape(K, 'M25 18l17 8.5-7.5 2.5-3 7.5z')],
-  primephone: [rect(G, 9, 25, 6, 14, 3), rect(W, 19, 18, 6, 28, 3), rect(W, 29, 11, 6, 42, 3), rect(W, 39, 20, 6, 24, 3), rect(G, 49, 26, 6, 12, 3)],
+  primefone: [`<path fill="#fff" transform="translate(26.5 37.5) rotate(-135)" d="M-24 8V5C-24-9-12-14 0-14S24-9 24 5v3a5 5 0 0 1-5 5h-7a5 5 0 0 1-5-5V3.5C3 2-3 2-7 3.5V8a5 5 0 0 1-5 5h-7a5 5 0 0 1-5-5z"/><path fill="none" stroke="#8c8c8c" stroke-width="6" stroke-linecap="round" d="M37 13a19 19 0 0 1 14 14"/>`],
   'configuracao-do-windows-server': [rect(W, 10, 11, 44, 12, 4), rect(G, 10, 26, 44, 12, 4), rect(W, 10, 41, 44, 12, 4), circle(K, 18, 17, 2.5), circle(K, 18, 32, 2.5), circle(K, 18, 47, 2.5)],
   'gestao-de-equipamentos': [shape(W, 'M11 16a5 5 0 0 1 5-5h14a5 5 0 0 1 3.5 1.5l20 20a5 5 0 0 1 0 7L39.5 53.5a5 5 0 0 1-7 0l-20-20A5 5 0 0 1 11 30z'), circle(K, 23, 23, 4.5), shape(G, 'M43.5 22.5l10 10a5 5 0 0 1 0 7L39.5 53.5a5 5 0 0 1-7 0l-10-10z')],
   'perifericos-por-localizacao': [`<ellipse cx="32" cy="50" rx="18" ry="5" fill="${G}"/>`, shape(W, 'M32 51C21 40 14 33 14 26a18 18 0 0 1 36 0c0 7-7 14-18 25z'), circle(K, 32, 26, 7.5)],
