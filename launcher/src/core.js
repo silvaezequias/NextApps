@@ -312,6 +312,7 @@ export class Launcher {
         this.state.installs[key] = {
           ...this.describe(app), version: release.version, entry: release.entry,
           previous: current && current.kind !== 'installer' ? { version: current.version, entry: current.entry } : null,
+          ...(current && { updatedAt: Date.now() }),
           // Escolheu uma versão antiga: não insistir na mais nova.
           skip: release === app.releases[0] ? null : app.releases[0].version,
         };
@@ -399,6 +400,7 @@ export class Launcher {
       ...this.describe(app), kind: 'installer', product: app.product, version: release.version, seen: program.version,
       entry: release.entry, exe: programExe(program, release.entry), previous: null,
       skip: release.version === latest.version ? null : latest.version,
+      ...(before && { updatedAt: Date.now() }),
     };
     this.saveState();
   }
@@ -590,11 +592,13 @@ export class Launcher {
     return done.hidden;
   }
 
-  // Aplica as atualizações dos apps marcados como automáticos.
+  // Aplica as atualizações dos apps marcados como automáticos. Um instalador sem opções silenciosas abriria
+  // o assistente dele na tela sem ninguém pedir: esse continua com o botão Atualizar.
   async autoUpdate(install = (id, version) => this.installApp(id, version)) {
     const errors = [];
     for (const app of this.catalog?.apps ?? []) {
-      const release = app.policy === 'auto' && updateFor(this.install(app.id), app.releases);
+      const silent = app.kind !== 'installer' || app.installArgs;
+      const release = app.policy === 'auto' && silent && updateFor(this.install(app.id), app.releases);
       if (!release || this.busy.has(this.key(app.id))) continue;
       await install(app.id, release.version).catch((e) => errors.push(`${app.name}: ${e.message}`));
     }
@@ -614,7 +618,7 @@ export class Launcher {
         id: a.id, name: a.name, description: a.description, category: a.category, url: a.url, policy: a.policy, icon: a.icon, kind: a.kind, action: a.action ?? 'install',
         releases: a.releases.map(({ version, channel, notes, size, createdAt }) => ({ version, channel, notes, size, createdAt })),
         installed: i?.version ?? null, previous: i?.previous?.version ?? null,
-        update: updateFor(i, a.releases)?.version ?? null, busy: this.busy.has(this.key(a.id)),
+        update: updateFor(i, a.releases)?.version ?? null, current: Boolean(i && a.releases[0]?.version === i.version), updatedAt: i?.updatedAt ?? null, busy: this.busy.has(this.key(a.id)),
       };
     });
     const listed = new Set(apps.map((a) => a.id));

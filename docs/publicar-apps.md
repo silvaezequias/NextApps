@@ -49,6 +49,13 @@ Em **Editar**, escolha o tipo **Instalador** e preencha:
 
 Cada versão fica em uma pasta própria, e uma atualização troca de pasta. Por isso o app deve gravar seus dados em `%APPDATA%`, e não ao lado do `.exe`.
 
+## Atualização automática
+
+Os apps instalados se atualizam sozinhos quando o launcher encontra uma versão nova, e mostram **Atualizado** quando estão na mais recente. Para só avisar, escolha **Avisar e a pessoa atualiza** em **Editar → Atualizações**.
+
+- Quem voltou de propósito para uma versão anterior fica nela até sair outra mais nova.
+- Instaladores sem as opções para instalar sem perguntas não são atualizados sozinhos, porque abririam o assistente na tela. Preencha esse campo para incluí-los.
+
 ## Chave do GitHub vencida
 
 A chave vence na data escolhida ao criá-la. Quando isso acontecer, o painel mostra o aviso em cada app, e as versões já lidas continuam no catálogo, mas os downloads param até trocar a chave.

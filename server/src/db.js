@@ -48,6 +48,14 @@ ALTER TABLE apps ADD COLUMN IF NOT EXISTS kind TEXT NOT NULL DEFAULT 'portable' 
 ALTER TABLE apps ADD COLUMN IF NOT EXISTS product TEXT NOT NULL DEFAULT '';
 ALTER TABLE apps ADD COLUMN IF NOT EXISTS install_args TEXT NOT NULL DEFAULT '';
 ALTER TABLE apps ADD COLUMN IF NOT EXISTS action TEXT NOT NULL DEFAULT 'install' CHECK (action IN ('install','run'));
+-- A atualização automática virou o padrão. Muda os apps que já existiam uma vez só: depois vale o que for escolhido no painel.
+DO $$ BEGIN
+  IF (SELECT column_default FROM information_schema.columns
+      WHERE table_schema = current_schema() AND table_name = 'apps' AND column_name = 'policy') LIKE '''ask''%' THEN
+    UPDATE apps SET policy = 'auto';
+    ALTER TABLE apps ALTER COLUMN policy SET DEFAULT 'auto';
+  END IF;
+END $$;
 ALTER TABLE orgs ADD COLUMN IF NOT EXISTS category_order TEXT NOT NULL DEFAULT '[]';
 ALTER TABLE orgs ADD COLUMN IF NOT EXISTS kind_order TEXT NOT NULL DEFAULT '[]';
 ALTER TABLE machines ADD COLUMN IF NOT EXISTS launcher TEXT NOT NULL DEFAULT '';

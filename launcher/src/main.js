@@ -144,9 +144,9 @@ async function updateSelf() {
 const actions = {
   view: () => {},
   setServer: async ({ server }) => { await core.setServer(server); updateSelf(); },
-  login: (data) => core.login(data),
+  login: async (data) => { await core.login(data); await core.autoUpdate(actions.install); },
   logout: () => { closePanel(); return core.logout(); },
-  selectOrg: (slug) => core.selectOrg(slug),
+  selectOrg: async (slug) => { await core.selectOrg(slug); await core.autoUpdate(actions.install); },
   refresh: async () => { await core.refresh({ force: true }); updateSelf(); await core.autoUpdate(actions.install); },
   updateSelf: async () => {
     if (!(await core.prepareSelf())) throw new Error('O NextApps já está atualizado.');

@@ -32,7 +32,7 @@ Para **atualizar**, não precisa fazer nada: o NextApps se atualiza sozinho. Par
 - **Sem login** para os apps abertos a todos.
 - **Grupos** para apps restritos, que só aparecem para quem entra com a própria conta.
 - Escolha da versão de cada app, com volta para a anterior.
-- Atualização automática ou com aviso, configurada por app.
+- Apps **atualizados sozinhos**, com a marca "Atualizado" em cada um. No painel, dá para trocar por só avisar.
 - Apps portáteis (`.exe` ou `.zip`), com instalador próprio ou web (link).
 - Apps que **rodam uma vez**, sem ficar no computador.
 - Versões lidas das **releases do GitHub**, com o arquivo conferido antes de instalar.

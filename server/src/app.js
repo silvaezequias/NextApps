@@ -488,7 +488,7 @@ export function createApp({ db, github, setupCode = '', launcherRepo = LAUNCHER_
       description: text(body.description ?? current.description ?? '', 'descrição', { min: 0, max: 500 }),
       category: text(body.category ?? current.category ?? '', 'categoria', { min: 0, max: 60 }),
       url: webUrl(body.url ?? current.url ?? ''),
-      policy: oneOf(body.policy ?? current.policy ?? 'ask', ['ask', 'auto'], 'atualização'),
+      policy: oneOf(body.policy ?? current.policy ?? 'auto', ['ask', 'auto'], 'atualização'),
       icon: iconData(body.icon ?? current.icon ?? ''),
       repo: repoName(body.repo ?? current.repo ?? ''),
       asset: text(body.asset ?? current.asset ?? '', 'nome do arquivo', { min: 0, max: 100 }),

@@ -65,6 +65,7 @@ test('instala, atualiza e remove um programa com instalador', async (t) => {
   await assert.rejects(l.installApp(id), /erro 5/);
   await args('');
   await l.refresh();
+  assert.deepEqual(await l.autoUpdate(), [], 'não abre o assistente sem ninguém pedir');
   await assert.rejects(l.installApp(id), /cancelada/, 'assistente fechado no meio não conta como atualizado');
   assert.equal(view().installed, '1.0.0');
   await args('/S');

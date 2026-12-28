@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { compareVersions } from '../src/version.js';
+import { openDb } from '../src/db.js';
 import { exe, ORG, startServer } from './helpers.js';
 
 const catalog = async (s, token) => {
@@ -210,6 +211,28 @@ test('a consulta diz quem é administrador, para o launcher mostrar o painel', a
   assert.equal(await isAdmin(await s.login('adm', 'senha-adm')), true);
   assert.equal(await isAdmin(await s.login('ana', 'senha-ana')), false);
   assert.equal(await isAdmin(null), undefined);
+});
+
+test('atualização automática é o padrão, e a mudança dos apps antigos acontece uma vez só', async (t) => {
+  const s = await startServer(t);
+  assert.ok((await s.overview()).apps.every((a) => a.policy === 'auto'));
+  const { data } = await s.admin('POST', '/apps', { name: 'Novo' });
+  assert.equal((await s.overview()).apps.find((a) => a.id === data.id).policy, 'auto');
+
+  const db = await openDb();
+  t.after(() => db.close());
+  await db.migrate();
+  // Volta o banco ao que era antes desta versão.
+  await db.run(`ALTER TABLE apps ALTER COLUMN policy SET DEFAULT 'ask'`);
+  await db.run(`INSERT INTO orgs VALUES ('o','o','O')`);
+  await db.run(`INSERT INTO apps (id,org_id,name) VALUES ('a','o','A')`);
+  const policy = async () => (await db.get(`SELECT policy FROM apps WHERE id='a'`)).policy;
+  assert.equal(await policy(), 'ask');
+  await db.migrate();
+  assert.equal(await policy(), 'auto');
+  await db.run(`UPDATE apps SET policy='ask'`);
+  await db.migrate();
+  assert.equal(await policy(), 'ask', 'respeita a escolha feita depois no painel');
 });
 
 test('todo app inicial tem logo, e só imagens são aceitas', async (t) => {

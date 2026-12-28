@@ -61,6 +61,9 @@ th.group { position: static; width: auto; padding: 26px 0 8px; font-size: 16px; 
 .card { min-height: 232px; display: flex; flex-direction: column; border: 1px solid var(--rule); margin: -1px 0 0 -1px; }
 .card:hover { background: light-dark(#fafafa, #0d0d0d); }
 .card .strip { display: flex; justify-content: space-between; gap: 8px; padding: 9px 16px; border-bottom: 1px solid var(--rule); font-size: 12px; font-weight: 600; color: var(--muted); font-variant-numeric: tabular-nums; }
+.updated { display: inline-flex; align-items: center; gap: 5px; padding: 1px 8px 1px 6px; border-radius: 99px; background: var(--ink); color: var(--on-ink); font-size: 12px; font-weight: 700; }
+.updated::before { content: ""; width: 7px; height: 4px; border: solid currentColor; border-width: 0 0 2px 2px; rotate: -45deg; translate: 0 -1px; }
+.head .updated { color: var(--on-ink); }
 .new { color: var(--text); font-weight: 700; }
 .new::before { content: ""; display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: var(--ink); margin-right: 6px; }
 .head { display: flex; gap: 12px; align-items: center; min-width: 0; }

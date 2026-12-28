@@ -192,7 +192,8 @@ async function createShortcut(app) {
 const head = (app, detail) => h('div', { class: 'head' }, tile(app), h('div', {}, h('strong', {}, app.name), detail && h('span', {}, detail)));
 const date = (t) => new Date(t).toLocaleDateString('pt-BR');
 const about = (app) => (app.unlisted ? 'Não está mais no catálogo da organização.' : app.description);
-const status = (app) => (app.url ? 'Web' : app.update ? h('span', { class: 'new' }, `Atualização ${app.update}`) : app.installed ? 'Instalado' : app.action === 'run' ? 'Não precisa instalar' : 'Disponível');
+const updated = (app) => h('span', { class: 'updated', title: app.updatedAt ? `Atualizado em ${date(app.updatedAt)}` : 'Está na versão mais nova' }, 'Atualizado');
+const status = (app) => (app.url ? 'Web' : app.update ? h('span', { class: 'new' }, `Atualização ${app.update}`) : app.current ? updated(app) : app.installed ? 'Instalado' : app.action === 'run' ? 'Não precisa instalar' : 'Disponível');
 
 function card(app) {
   const latest = app.releases[0];
@@ -320,7 +321,7 @@ function renderDetails() {
   if (!app) return details.close();
   details.replaceChildren(
     h('div', { class: 'head' }, tile(app), h('h2', {}, app.name)), h('p', { class: 'muted' }, about(app)),
-    h('p', {}, app.installed ? `Versão instalada: ${app.installed}` : app.action === 'run' ? 'Roda sem instalar e sai do computador ao fechar.' : 'Não instalado neste computador.'),
+    h('p', {}, app.installed ? [`Versão instalada: ${app.installed}${app.updatedAt ? ` · atualizado em ${date(app.updatedAt)}` : ''} `, app.current && updated(app)] : app.action === 'run' ? 'Roda sem instalar e sai do computador ao fechar.' : 'Não instalado neste computador.'),
     h('div', { class: 'row' },
       app.installed && h('button', { disabled: app.busy, onclick: () => createShortcut(app) }, 'Criar atalho'),
       app.previous && h('button', { disabled: app.busy, onclick: () => call('rollback', app.id) }, `Voltar para ${app.previous}`),

@@ -64,10 +64,37 @@ test('versão retirada pelo administrador volta para a anterior', async (t) => {
   await login();
   await l.installApp(id);
   await s.admin('PATCH', `/releases/${bad.id}`, { active: false });
-  await s.admin('PATCH', `/apps/${id}`, { policy: 'auto' });
   await l.refresh();
   assert.deepEqual(await l.autoUpdate(), []);
   assert.equal(view().installed, '1.0.0');
+});
+
+test('atualiza sozinho por padrão e marca o que está na versão mais nova', async (t) => {
+  const { s, l, id, login, view, content } = await setup(t);
+  await s.publish(id, '1.0.0', exe('um'));
+  await login();
+  assert.equal(view().current, false);
+  await l.installApp(id);
+  assert.equal(view().current, true);
+  assert.equal(view().updatedAt, null, 'instalar não é atualizar');
+  await s.publish(id, '1.1.0', exe('dois'));
+  await l.refresh();
+  assert.equal(view().current, false);
+  assert.deepEqual(await l.autoUpdate(), []);
+  assert.equal(content(), 'MZdois');
+  assert.equal(view().current, true);
+  assert.ok(view().updatedAt > 0);
+
+  await l.rollback(id);
+  await l.autoUpdate();
+  assert.equal(view().installed, '1.0.0', 'quem voltou de propósito fica na anterior');
+  assert.equal(view().current, false);
+
+  await s.publish(id, '1.2.0', exe('tres'));
+  await s.admin('PATCH', `/apps/${id}`, { policy: 'ask' });
+  await l.refresh();
+  await l.autoUpdate();
+  assert.equal(view().installed, '1.0.0', 'o painel ainda pode escolher só avisar');
 });
 
 test('abre pacote .zip e recusa zip sem o arquivo de entrada', async (t) => {

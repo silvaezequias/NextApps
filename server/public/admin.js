@@ -291,7 +291,7 @@ function editApp(a) {
   field('Nome do arquivo contém', { name: 'asset', value: a?.asset ?? '', required: false }, 'Preencha se a release tiver mais de um .exe ou .zip.'),
   kind, action, setup,
   field('Arquivo que abre o app', { name: 'entry', value: a?.entry ?? '', required: false, placeholder: 'MeuApp/MeuApp.exe' }, 'Obrigatório para .zip. Em instaladores, só se o botão Abrir não achar o programa.'),
-  choice('Atualizações', 'policy', [['ask', 'Avisar e a pessoa atualiza'], ['auto', 'Atualizar automaticamente']], a?.policy ?? 'ask'),
+  choice('Atualizações', 'policy', [['auto', 'Atualizar automaticamente'], ['ask', 'Avisar e a pessoa atualiza']], a?.policy ?? 'auto'),
   groupPicker('Quem vê (sem marcar nenhum, aparece para todos, mesmo sem login)', a?.groupIds),
   a && h('div', {}, h('button', { type: 'button', class: 'danger', onclick: () => confirmDo(`Excluir ${a.name}?`, 'O app sai do catálogo. As releases no GitHub não são apagadas.', 'Excluir', () => api('DELETE', org(`/apps/${a.id}`))) }, 'Excluir app'))));
 }
