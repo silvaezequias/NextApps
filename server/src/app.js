@@ -146,7 +146,7 @@ export function createApp({ db, github, setupCode = '', launcherRepo = LAUNCHER_
     const apps = visible
       .map((app) => ({
         id: app.id, name: app.name, description: app.description, category: app.category,
-        url: app.url, policy: app.policy, icon: app.icon, kind: app.kind, product: app.product, installArgs: app.install_args,
+        url: app.url, policy: app.policy, icon: app.icon, kind: app.kind, action: app.action, product: app.product, installArgs: app.install_args,
         releases: app.url ? [] : (releases.get(app.id) ?? []).map(releaseView),
       }))
       .filter((app) => app.url || app.releases.length);
@@ -387,7 +387,7 @@ export function createApp({ db, github, setupCode = '', launcherRepo = LAUNCHER_
       })),
       apps: (await db.all('SELECT * FROM apps WHERE org_id=? ORDER BY category, name', org.id)).map((a) => ({
         id: a.id, name: a.name, description: a.description, category: a.category, url: a.url, policy: a.policy, icon: a.icon,
-        repo: a.repo, asset: a.asset, entry: a.entry, kind: a.kind, product: a.product, installArgs: a.install_args, syncedAt: a.synced_at, syncError: a.sync_error, groupIds: groupsOfApp(a.id),
+        repo: a.repo, asset: a.asset, entry: a.entry, kind: a.kind, action: a.action, product: a.product, installArgs: a.install_args, syncedAt: a.synced_at, syncError: a.sync_error, groupIds: groupsOfApp(a.id),
         releases: (releases.get(a.id) ?? []).map((r) => ({ ...releaseView(r), active: Boolean(r.active) })),
       })),
       machines: (await db.all('SELECT * FROM machines WHERE org_id=? ORDER BY hostname', org.id))
@@ -493,10 +493,13 @@ export function createApp({ db, github, setupCode = '', launcherRepo = LAUNCHER_
       asset: text(body.asset ?? current.asset ?? '', 'nome do arquivo', { min: 0, max: 100 }),
       entry: (body.entry ?? current.entry) ? safeRelativePath(body.entry ?? current.entry, 'arquivo que abre o app') : '',
       kind: oneOf(body.kind ?? current.kind ?? 'portable', ['portable', 'installer'], 'tipo'),
+      action: oneOf(body.action ?? current.action ?? 'install', ['install', 'run'], 'botão principal'),
       product: text(body.product ?? current.product ?? '', 'nome no Windows', { min: 0, max: 200 }),
       installArgs: text(body.installArgs ?? current.install_args ?? '', 'opções do instalador', { min: 0, max: 200 }),
       groupIds: body.groupIds === undefined ? null : await checkGroups(org, body.groupIds),
     };
+    // Só dá para rodar sem instalar o que é um arquivo avulso.
+    if (f.kind === 'installer' || f.url) f.action = 'install';
     if (f.kind === 'installer' && !f.product) fail(400, 'Informe o nome que o programa tem em Aplicativos instalados do Windows.');
     if (f.url && f.repo) fail(400, 'Preencha o link ou o repositório, não os dois.');
     // A chave do GitHub é uma só para todas as organizações: outro administrador poderia ler um repositório alheio.
@@ -509,8 +512,8 @@ export function createApp({ db, github, setupCode = '', launcherRepo = LAUNCHER_
     const f = await appFields(user, org, body);
     const id = db.id();
     await db.tx(async (tx) => {
-      await tx.run('INSERT INTO apps (id,org_id,name,description,category,url,policy,icon,repo,asset,entry,kind,product,install_args) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
-        id, org.id, f.name, f.description, f.category, f.url, f.policy, f.icon, f.repo, f.asset, f.entry, f.kind, f.product, f.installArgs);
+      await tx.run('INSERT INTO apps (id,org_id,name,description,category,url,policy,icon,repo,asset,entry,kind,action,product,install_args) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
+        id, org.id, f.name, f.description, f.category, f.url, f.policy, f.icon, f.repo, f.asset, f.entry, f.kind, f.action, f.product, f.installArgs);
       await setAppGroups(tx, id, f.groupIds ?? []);
     });
     return { id, syncError: await syncNow(id) };
@@ -522,8 +525,8 @@ export function createApp({ db, github, setupCode = '', launcherRepo = LAUNCHER_
     const moved = f.repo !== app.repo;
     const reread = moved || f.asset !== app.asset || f.entry !== app.entry || f.kind !== app.kind;
     await db.tx(async (tx) => {
-      await tx.run('UPDATE apps SET name=?, description=?, category=?, url=?, policy=?, icon=?, repo=?, asset=?, entry=?, kind=?, product=?, install_args=? WHERE id=?',
-        f.name, f.description, f.category, f.url, f.policy, f.icon, f.repo, f.asset, f.entry, f.kind, f.product, f.installArgs, app.id);
+      await tx.run('UPDATE apps SET name=?, description=?, category=?, url=?, policy=?, icon=?, repo=?, asset=?, entry=?, kind=?, action=?, product=?, install_args=? WHERE id=?',
+        f.name, f.description, f.category, f.url, f.policy, f.icon, f.repo, f.asset, f.entry, f.kind, f.action, f.product, f.installArgs, app.id);
       if (f.groupIds) await setAppGroups(tx, app.id, f.groupIds);
       if (reread) await tx.run(`UPDATE apps SET etag='', sync_error='' WHERE id=?`, app.id);
       if (moved) await tx.run('DELETE FROM releases WHERE app_id=?', app.id);

@@ -23,6 +23,7 @@ const icons = {
   'gestor-de-celulares': [rect(G, 30, 16, 22, 38, 6), rect(K, 9, 7, 31, 50, 9), rect(W, 12, 10, 25, 44, 6), rect(K, 20, 46, 9, 3, 1.5)],
   'conversor-dav-para-mp4': [rect(G, 16, 9, 32, 14, 5), rect(K, 6, 14, 52, 44, 12), rect(W, 9, 17, 46, 37, 9), shape(K, 'M27 26.5a1.5 1.5 0 0 1 2.3-1.3l13 9a1.5 1.5 0 0 1 0 2.6l-13 9a1.5 1.5 0 0 1-2.3-1.3z')],
   'gerador-de-recibos': [shape(W, 'M15 14a4 4 0 0 1 4-4h26a4 4 0 0 1 4 4v40l-8.5-6-8.5 6-8.5-6-8.5 6z'), rect(K, 23, 19, 18, 5, 2.5), rect(G, 23, 29, 11, 5, 2.5)],
+  'pacote-office': [shape(W, 'M28 10h8v18h9L32 42 19 28h9z'), rect(G, 12, 46, 40, 8, 4)],
   'prime-cadastro': [circle(W, 32, 21, 11), shape(G, 'M11 54a21 18 0 0 1 42 0z')],
   'prime-visita': [rect(W, 10, 12, 44, 42, 8), shape(G, 'M18 12h28a8 8 0 0 1 8 8v6H10v-6a8 8 0 0 1 8-8z'), rect(K, 34, 35, 11, 11, 3)],
 };

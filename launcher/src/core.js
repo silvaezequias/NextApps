@@ -4,6 +4,7 @@
 //            <root>/state.json   o que está instalado
 //            <root>/catalog.json última resposta do servidor (cache)
 //            <root>/apps/<org>/<app>/<versão>/   uma pasta por versão
+//            <root>/run/         apps abertos sem instalar, apagados ao fechar
 //            <root>/update/      instalador da próxima versão do próprio NextApps
 import fs from 'node:fs';
 import path from 'node:path';
@@ -84,9 +85,11 @@ export class Launcher {
     this.updateDir = path.join(root, 'update');
     this.appsDir = path.join(root, 'apps');
     this.tmpDir = path.join(root, 'tmp');
+    this.runDir = path.join(root, 'run');
     fs.rmSync(this.tmpDir, { recursive: true, force: true });
     fs.mkdirSync(this.appsDir, { recursive: true });
     fs.mkdirSync(this.tmpDir, { recursive: true });
+    this.cleanRuns();
     this.config = readJson(path.join(root, 'config.json'), {});
     this.state = readJson(path.join(root, 'state.json'), { installs: {} });
     // Endereço definido na geração do instalador: vale sempre, e a sessão de outro servidor não serve nele.
@@ -285,8 +288,7 @@ export class Launcher {
     const app = this.catalogApp(appId);
     assertApp(app);
     const key = this.key(appId);
-    const release = version ? app.releases.find((r) => r.version === version) : app.releases[0];
-    if (!release || !VERSION_RE.test(release.version)) throw new Error('Versão não encontrada.');
+    const release = pickRelease(app, version);
     await this.exclusive(key, async () => {
       const current = this.state.installs[key];
       if (current?.version === release.version) return;
@@ -299,16 +301,7 @@ export class Launcher {
         this.onProgress({ appId, stage: 'install', percent: 100 });
         if (app.kind === 'installer') return await this.runInstaller(app, release, file, key);
         fs.mkdirSync(staging);
-        if (/\.zip$/i.test(release.fileName)) {
-          // tar.exe do Windows abre .zip e recusa caminhos que saem da pasta.
-          const tar = path.join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'tar.exe');
-          await run(tar, ['-xf', file, '-C', staging], { windowsHide: true }).catch(() => {
-            throw new Error('Não foi possível abrir o .zip deste app.');
-          });
-        } else {
-          fs.renameSync(file, resolveInside(staging, release.entry));
-        }
-        if (!fs.existsSync(resolveInside(staging, release.entry))) throw new Error(`O pacote não contém "${release.entry}". Avise o administrador.`);
+        await unpack(release, file, staging);
         fs.rmSync(target, { recursive: true, force: true });
         fs.mkdirSync(path.dirname(target), { recursive: true });
         await renameRetry(staging, target);
@@ -326,6 +319,41 @@ export class Launcher {
       this.cleanup(key);
     });
     await this.report();
+  }
+
+  // Abre o app sem instalar: baixa para uma pasta própria, espera ele fechar e apaga tudo.
+  async runOnce(appId, version) {
+    const app = this.catalogApp(appId);
+    assertApp(app);
+    if (app.action !== 'run') throw new Error('Este app precisa ser instalado.');
+    const release = pickRelease(app, version);
+    await this.exclusive(this.key(appId), async () => {
+      const file = path.join(this.tmpDir, randomUUID());
+      const dir = path.join(this.runDir, randomUUID());
+      try {
+        this.onProgress({ appId, stage: 'download', percent: 0 });
+        await this.download(release, file, (percent) => this.onProgress({ appId, stage: 'download', percent }));
+        fs.mkdirSync(dir, { recursive: true });
+        const exe = await unpack(release, file, dir);
+        this.onProgress({ appId, stage: 'run', percent: 100 });
+        if (await runProgram(exe, '', path.dirname(exe)) === 1223) throw new Error('A abertura foi cancelada.');
+      } finally {
+        fs.rmSync(file, { force: true });
+        // O antivírus pode segurar o arquivo por instantes. Se não der, sai na próxima abertura do NextApps.
+        await fs.promises.rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }).catch(() => {});
+      }
+    });
+  }
+  // Sobras de quando o NextApps foi fechado antes do app. Mover primeiro: se ele ainda estiver aberto, falha sem apagar pela metade.
+  cleanRuns() {
+    if (!fs.existsSync(this.runDir)) return;
+    for (const name of fs.readdirSync(this.runDir)) {
+      const trash = path.join(this.tmpDir, name);
+      try {
+        fs.renameSync(path.join(this.runDir, name), trash);
+        fs.rmSync(trash, { recursive: true, force: true });
+      } catch { /* ainda aberto: fica para a próxima */ }
+    }
   }
 
   describe(app) {
@@ -559,7 +587,7 @@ export class Launcher {
     const apps = (this.catalog?.apps ?? []).map((a) => {
       const i = this.install(a.id);
       return {
-        id: a.id, name: a.name, description: a.description, category: a.category, url: a.url, policy: a.policy, icon: a.icon, kind: a.kind,
+        id: a.id, name: a.name, description: a.description, category: a.category, url: a.url, policy: a.policy, icon: a.icon, kind: a.kind, action: a.action ?? 'install',
         releases: a.releases.map(({ version, channel, notes, size, createdAt }) => ({ version, channel, notes, size, createdAt })),
         installed: i?.version ?? null, previous: i?.previous?.version ?? null,
         update: updateFor(i, a.releases)?.version ?? null, busy: this.busy.has(this.key(a.id)),
@@ -579,6 +607,27 @@ export class Launcher {
       orgs: this.config.orgs ?? [], org: this.org ?? null, order: this.catalog?.order ?? null, apps,
     };
   }
+}
+
+function pickRelease(app, version) {
+  const release = version ? app.releases.find((r) => r.version === version) : app.releases[0];
+  if (!release || !VERSION_RE.test(release.version)) throw new Error('Versão não encontrada.');
+  return release;
+}
+// Coloca o arquivo baixado (.exe ou .zip) na pasta e devolve o caminho do que abre o app.
+async function unpack(release, file, dir) {
+  const entry = resolveInside(dir, release.entry);
+  if (/\.zip$/i.test(release.fileName)) {
+    // tar.exe do Windows abre .zip e recusa caminhos que saem da pasta.
+    const tar = path.join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'tar.exe');
+    await run(tar, ['-xf', file, '-C', dir], { windowsHide: true }).catch(() => {
+      throw new Error('Não foi possível abrir o .zip deste app.');
+    });
+  } else {
+    fs.renameSync(file, entry);
+  }
+  if (!fs.existsSync(entry)) throw new Error(`O pacote não contém "${release.entry}". Avise o administrador.`);
+  return entry;
 }
 
 // Qual arquivo abre o programa: o indicado no painel ou o ícone que ele registrou no Windows.

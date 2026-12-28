@@ -41,7 +41,7 @@ function notify(message) {
 }
 async function call(action, ...args) {
   const { error, view: next } = await api.call(action, ...args);
-  if (['install', 'rollback', 'uninstall'].includes(action)) progress.delete(args[0]);
+  if (['install', 'run', 'rollback', 'uninstall'].includes(action)) progress.delete(args[0]);
   setView(next);
   if (error && !['login', 'setServer'].includes(action)) notify(error);
   return error;
@@ -119,10 +119,12 @@ const iconButton = (name, label, onclick, props = {}) => h('button', { class: 'i
 function mainAction(app) {
   if (app.busy) {
     const p = progress.get(app.id);
+    if (p?.stage === 'run') return h('div', { id: `busy-${app.id}`, class: 'busy', title: 'Sai do computador ao fechar' }, 'Aberto agora');
     const label = p?.stage === 'install' ? 'Instalando…' : p ? `Baixando ${p.percent}%` : 'Aguarde…';
     return h('div', { id: `busy-${app.id}`, class: 'busy' }, label, h('progress', { max: 100, value: p?.percent ?? 0 }));
   }
   if (app.url) return h('button', { class: 'main primary', title: 'Abre no navegador', onclick: () => call('open', app.id) }, 'Abrir');
+  if (!app.installed && app.action === 'run') return h('button', { class: 'main primary', title: 'Abre sem instalar e sai do computador ao fechar', onclick: () => call('run', app.id) }, 'Rodar uma vez');
   if (!app.installed) return h('button', { class: 'main primary', onclick: () => call('install', app.id) }, 'Instalar');
   return [
     app.update && h('button', { class: 'main primary', onclick: () => call('install', app.id, app.update) }, 'Atualizar'),
@@ -154,7 +156,7 @@ async function createShortcut(app) {
 const head = (app, detail) => h('div', { class: 'head' }, tile(app), h('div', {}, h('strong', {}, app.name), detail && h('span', {}, detail)));
 const date = (t) => new Date(t).toLocaleDateString('pt-BR');
 const about = (app) => (app.unlisted ? 'Não está mais no catálogo da organização.' : app.description);
-const status = (app) => (app.url ? 'Web' : app.update ? h('span', { class: 'new' }, `Atualização ${app.update}`) : app.installed ? 'Instalado' : 'Disponível');
+const status = (app) => (app.url ? 'Web' : app.update ? h('span', { class: 'new' }, `Atualização ${app.update}`) : app.installed ? 'Instalado' : app.action === 'run' ? 'Não precisa instalar' : 'Disponível');
 
 function card(app) {
   const latest = app.releases[0];
@@ -198,7 +200,7 @@ const FILTERS = {
   all: ['Todos', () => true],
   installed: ['Instalados', (a) => a.installed],
   updates: ['Atualizações', (a) => a.update],
-  available: ['Não instalados', (a) => !a.installed && !a.url],
+  available: ['Não instalados', (a) => !a.installed && !a.url && a.action !== 'run'],
 };
 function appList() {
   const term = search.trim().toLowerCase();
@@ -275,7 +277,7 @@ function renderDetails() {
   if (!app) return details.close();
   details.replaceChildren(
     h('div', { class: 'head' }, tile(app), h('h2', {}, app.name)), h('p', { class: 'muted' }, about(app)),
-    h('p', {}, app.installed ? `Versão instalada: ${app.installed}` : 'Não instalado neste computador.'),
+    h('p', {}, app.installed ? `Versão instalada: ${app.installed}` : app.action === 'run' ? 'Roda sem instalar e sai do computador ao fechar.' : 'Não instalado neste computador.'),
     h('div', { class: 'row' },
       app.installed && h('button', { disabled: app.busy, onclick: () => createShortcut(app) }, 'Criar atalho'),
       app.previous && h('button', { disabled: app.busy, onclick: () => call('rollback', app.id) }, `Voltar para ${app.previous}`),
@@ -284,7 +286,8 @@ function renderDetails() {
     ...app.releases.map((r) => h('div', { class: 'release' },
       h('div', {}, h('strong', {}, r.version), r.channel === 'beta' ? ' (beta)' : '', h('span', { class: 'muted' }, ` · ${date(r.createdAt)} · ${size(r.size)}`)),
       r.version === app.installed ? h('span', { class: 'muted' }, 'Instalada')
-        : h('button', { disabled: app.busy, onclick: () => call('install', app.id, r.version) }, 'Instalar'),
+        : app.action === 'run' && !app.installed ? h('button', { disabled: app.busy, onclick: () => call('run', app.id, r.version) }, 'Rodar uma vez')
+          : h('button', { disabled: app.busy, onclick: () => call('install', app.id, r.version) }, 'Instalar'),
       r.notes && h('div', { class: 'notes' }, nodes(markdown(r.notes))))));
 }
 

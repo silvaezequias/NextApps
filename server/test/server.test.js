@@ -183,6 +183,24 @@ test('recusa dados inválidos, e só o dono liga repositórios', async (t) => {
   assert.equal((await as({ description: 'Nova' })).status, 200);
 });
 
+test('o botão principal é escolhido por app, e só vale para portáteis', async (t) => {
+  const s = await startServer(t);
+  const id = await s.appId('Gerador de recibos');
+  await s.publish(id, '1.0.0', exe('um'));
+  const action = async () => (await s.check()).data.catalog.apps.find((a) => a.id === id).action;
+  const patch = async (body) => (await s.admin('PATCH', `/apps/${id}`, body)).status;
+  assert.equal(await action(), 'install', 'padrão');
+  assert.equal(await patch({ action: 'outro' }), 400);
+  assert.equal(await patch({ action: 'run' }), 200);
+  assert.equal(await action(), 'run');
+  assert.equal(await patch({ description: 'Nova' }), 200);
+  assert.equal(await action(), 'run', 'editar outro campo não muda o botão');
+  assert.equal(await patch({ kind: 'installer', product: 'Recibos' }), 200);
+  assert.equal(await action(), 'install');
+  const { data } = await s.admin('POST', '/apps', { name: 'Pacote Office', action: 'run' });
+  assert.equal((await s.overview()).apps.find((a) => a.id === data.id).action, 'run');
+});
+
 test('todo app inicial tem logo, e só imagens são aceitas', async (t) => {
   const s = await startServer(t);
   const { apps } = await s.overview();

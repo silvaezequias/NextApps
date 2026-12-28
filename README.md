@@ -33,6 +33,7 @@ Para **atualizar**, não precisa fazer nada: o NextApps se atualiza sozinho. Par
 - Escolha da versão de cada app, com volta para a anterior.
 - Atualização automática ou com aviso, configurada por app.
 - Apps portáteis (`.exe` ou `.zip`), com instalador próprio ou web (link).
+- Apps que **rodam uma vez**, sem ficar no computador.
 - Versões lidas das **releases do GitHub**, com o arquivo conferido antes de instalar.
 - Poucas consultas: até 3 por dia, ou na hora pelo botão de verificar.
 - **Painel** de administração, com login, para cuidar de pessoas, grupos, apps e a versão instalada em cada computador.

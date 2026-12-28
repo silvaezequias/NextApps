@@ -11,6 +11,19 @@
 
 Commit sozinho não vira versão: o que conta é a release. Sistemas web não têm versão: preencha o **Link**.
 
+## Apps que rodam uma vez só
+
+Em **Editar → Botão principal no launcher**, escolha o que aparece para quem ainda não tem o app:
+
+| Opção | O que acontece |
+|---|---|
+| **Instalar** (padrão) | O app fica no computador e recebe atualizações. |
+| **Rodar uma vez** | O launcher baixa a versão mais nova, abre o app e apaga os arquivos dele quando ele é fechado. |
+
+- Vale só para apps portáteis (`.exe` ou `.zip`).
+- O que o próprio app gravar em outras pastas não é apagado.
+- Computadores com o NextApps anterior ao 0.3.0 continuam mostrando **Instalar** até se atualizarem.
+
 ## Apps com instalador
 
 Em **Editar**, escolha o tipo **Instalador** e preencha:

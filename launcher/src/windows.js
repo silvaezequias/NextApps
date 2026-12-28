@@ -48,6 +48,7 @@ const wait = (child) => new Promise((resolve, reject) => {
 // Quando o programa exige administrador, o Windows recusa a abertura direta e é preciso passar pelo aviso dele.
 const ELEVATED = `$a = @{ FilePath = $env:NEXTAPPS_FILE; PassThru = $true }
 if ($env:NEXTAPPS_ARGS) { $a.ArgumentList = $env:NEXTAPPS_ARGS }
+if ($env:NEXTAPPS_CWD) { $a.WorkingDirectory = $env:NEXTAPPS_CWD }
 try { $p = Start-Process @a -ErrorAction Stop } catch { exit 1223 }
 $null = $p.Handle; $p.WaitForExit(); exit $p.ExitCode`;
 
@@ -68,13 +69,13 @@ export async function replaceSelf(setup, exe) {
   if (code !== 0) throw new Error('Não foi possível iniciar a atualização do NextApps.');
 }
 
-export async function runProgram(file, args) {
+export async function runProgram(file, args, cwd) {
   try {
     // Os argumentos vão como estão no registro, então as aspas do caminho ficam por nossa conta.
-    return await wait(spawn(file, args ? [args] : [], { argv0: `"${file}"`, windowsVerbatimArguments: true, stdio: 'ignore' }));
+    return await wait(spawn(file, args ? [args] : [], { argv0: `"${file}"`, windowsVerbatimArguments: true, cwd, stdio: 'ignore' }));
   } catch (e) {
     if (!['EACCES', 'UNKNOWN'].includes(e.code)) throw e;
     return wait(spawn(POWERSHELL, ['-NoProfile', '-NonInteractive', '-Command', ELEVATED],
-      { windowsHide: true, stdio: 'ignore', env: { ...process.env, NEXTAPPS_FILE: file, NEXTAPPS_ARGS: args } }));
+      { windowsHide: true, stdio: 'ignore', env: { ...process.env, NEXTAPPS_FILE: file, NEXTAPPS_ARGS: args, NEXTAPPS_CWD: cwd ?? '' } }));
   }
 }

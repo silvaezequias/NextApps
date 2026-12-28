@@ -98,6 +98,7 @@ const actions = {
   refresh: async () => { await core.refresh({ force: true }); updateSelf(); await core.autoUpdate(actions.install); },
   updateSelf: () => applySelf(false),
   install: (id, version) => changeVersion(id, () => core.installApp(id, version)),
+  run: (id, version) => core.runOnce(id, version),
   rollback: (id) => changeVersion(id, () => core.rollback(id)),
   uninstall: async (id) => {
     const shortcut = ownShortcut(id);

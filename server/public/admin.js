@@ -268,7 +268,12 @@ function editApp(a) {
     field('Nome no Windows', { name: 'product', value: a?.product ?? '', required: false }, 'Igual ao que aparece em Configurações, Aplicativos instalados.'),
     field('Opções para instalar sem perguntas', { name: 'installArgs', value: a?.installArgs ?? '', required: false, placeholder: '/S' }, 'Em geral /S (NSIS) ou /VERYSILENT (Inno Setup). Vazio abre o assistente do instalador.'));
   const kind = choice('Tipo', 'kind', [['portable', 'Portátil: abre sem instalar'], ['installer', 'Instalador: instala no Windows']], a?.kind ?? 'portable');
-  kind.addEventListener('change', (e) => { setup.hidden = e.target.value !== 'installer'; });
+  const action = h('div', { hidden: a?.kind === 'installer' },
+    choice('Botão principal no launcher', 'action', [['install', 'Instalar: o app fica no computador'], ['run', 'Rodar uma vez: abre e sai do computador ao fechar']], a?.action ?? 'install'));
+  kind.addEventListener('change', (e) => {
+    setup.hidden = e.target.value !== 'installer';
+    action.hidden = !setup.hidden;
+  });
   openDialog(a ? a.name : 'Novo app', formOf('Salvar', async (b) => {
     const { logo, ...body } = b;
     if (logo.size > 300_000) throw new Error('O logo pode ter no máximo 300 KB.');
@@ -282,7 +287,7 @@ function editApp(a) {
   field('Link', { name: 'url', type: 'url', value: a?.url ?? '', required: false }, 'Só para sistemas web.'),
   field('Repositório no GitHub', { name: 'repo', value: a?.repo ?? '', required: false, placeholder: 'dono/repositorio', disabled: !session.user.isOwner }, session.user.isOwner ? 'Para apps com download. As versões vêm das releases.' : 'Só o dono do NextApps pode mudar.'),
   field('Nome do arquivo contém', { name: 'asset', value: a?.asset ?? '', required: false }, 'Preencha se a release tiver mais de um .exe ou .zip.'),
-  kind, setup,
+  kind, action, setup,
   field('Arquivo que abre o app', { name: 'entry', value: a?.entry ?? '', required: false, placeholder: 'MeuApp/MeuApp.exe' }, 'Obrigatório para .zip. Em instaladores, só se o botão Abrir não achar o programa.'),
   choice('Atualizações', 'policy', [['ask', 'Avisar e a pessoa atualiza'], ['auto', 'Atualizar automaticamente']], a?.policy ?? 'ask'),
   groupPicker('Quem vê (sem marcar nenhum, aparece para todos, mesmo sem login)', a?.groupIds),
