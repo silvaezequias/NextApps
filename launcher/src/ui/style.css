@@ -24,6 +24,17 @@ input, select { padding: 7px 10px; }
 .orgs { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 12px; width: 100%; }
 .org { display: flex; align-items: center; gap: 14px; padding: 18px; text-align: left; font-size: 16px; }
 
+/* Atualização do NextApps. A janela de update/updater.ps1 repete estas medidas. */
+.update { min-height: 0; overflow: auto; padding: 48px 20px 20px; }
+.update > div { width: min(560px, 100%); margin: 0 auto; }
+.update h1 { font-size: 28px; }
+.update h1 + p { margin-top: 8px; white-space: pre; }
+.update .stage { display: flex; justify-content: space-between; gap: 14px; margin: 28px 0 8px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.update progress { height: 8px; }
+.update .row { display: flex; gap: 8px; margin-top: 20px; }
+.update .notes { margin: 28px 0 20px; }
+.update .small { font-size: 12.5px; }
+
 .shell { min-height: 0; display: grid; grid-template-rows: auto auto 1fr 32px; }
 .tools { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; padding: 16px 20px; }
 .tools .right { margin-left: auto; display: flex; gap: 8px; align-items: center; }
@@ -77,7 +88,8 @@ dialog { width: 560px; max-height: 80vh; }
 dialog .head { margin-bottom: 10px; }
 dialog .row { display: flex; flex-wrap: wrap; gap: 8px; margin: 18px 0; }
 dialog .release { display: grid; grid-template-columns: 1fr auto; gap: 4px 12px; padding: 12px 0; border-top: 1px solid var(--line); align-items: center; }
-dialog .notes { grid-column: 1 / -1; margin-top: 8px; font-size: 13.5px; line-height: 1.55; color: var(--muted); overflow-wrap: anywhere; }
+dialog .notes { grid-column: 1 / -1; margin-top: 8px; }
+.notes { font-size: 13.5px; line-height: 1.55; color: var(--muted); overflow-wrap: anywhere; }
 .notes > * { margin: 0 0 10px; }
 .notes > :last-child { margin-bottom: 0; }
 .notes h3 { margin: 18px 0 6px; font-size: 13.5px; font-weight: 700; color: var(--text); }

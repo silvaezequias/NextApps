@@ -28,6 +28,7 @@ Para **atualizar**, não precisa fazer nada: o NextApps se atualiza sozinho. Par
 
 - Instalar, atualizar, abrir e remover os apps da empresa em um só lugar.
 - **Atualiza a si mesmo** em segundo plano, quando a janela está fechada.
+- Com a janela aberta, a **etapa de atualização** mostra a porcentagem e as novidades até o fim.
 - **Sem login** para os apps abertos a todos.
 - **Grupos** para apps restritos, que só aparecem para quem entra com a própria conta.
 - Escolha da versão de cada app, com volta para a anterior.
@@ -36,7 +37,7 @@ Para **atualizar**, não precisa fazer nada: o NextApps se atualiza sozinho. Par
 - Apps que **rodam uma vez**, sem ficar no computador.
 - Versões lidas das **releases do GitHub**, com o arquivo conferido antes de instalar.
 - Poucas consultas: até 3 por dia, ou na hora pelo botão de verificar.
-- **Painel** de administração, com login, para cuidar de pessoas, grupos, apps e a versão instalada em cada computador.
+- **Painel** de administração, no site ou dentro do próprio NextApps, com login, para cuidar de pessoas, grupos, apps e a versão instalada em cada computador.
 - Versões **beta** só para quem o administrador escolher.
 
 ## Colocar o servidor no ar

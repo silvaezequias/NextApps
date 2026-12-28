@@ -1,8 +1,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, net, safeStorage, shell, Tray } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, nativeTheme, net, safeStorage, screen, shell, Tray, WebContentsView } from 'electron';
 import { Launcher } from './core.js';
-import { replaceSelf } from './windows.js';
+import { replaceSelf, replaceSelfShowing } from './windows.js';
 
 // Só olha o relógio: quem decide se já é hora de consultar o servidor é core.due.
 const TICK = 15 * 60_000;
@@ -13,6 +13,7 @@ app.setPath('userData', path.join(root, 'electron'));
 
 let win;
 let tray;
+let panel = null;
 let core;
 let quitting = false;
 let updating = false;
@@ -66,13 +67,64 @@ async function changeVersion(appId, fn) {
   if (had && core.install(appId)?.exe !== '') writeShortcut(appId);
 }
 
+// ---------- painel ----------
+const BAR = 48;
+const panelOrigin = () => new URL(core.config.server).origin;
+function fitPanel() {
+  const { width, height } = win.getContentBounds();
+  panel?.setBounds({ x: 0, y: BAR, width, height: height - BAR });
+}
+// O painel é a página do servidor, mostrada abaixo da barra. Uma visão nova a cada abertura, sem nada da anterior.
+async function openPanel() {
+  if (!core.view().isAdmin) throw new Error('Só administradores abrem o painel.');
+  closePanel();
+  const view = new WebContentsView({ webPreferences: { preload: path.join(import.meta.dirname, 'panel.cjs'), sandbox: true, contextIsolation: true } });
+  panel = view;
+  view.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  for (const event of ['will-navigate', 'will-redirect']) {
+    view.webContents.on(event, (e) => { if (!URL.canParse(e.url) || new URL(e.url).origin !== panelOrigin()) e.preventDefault(); });
+  }
+  try {
+    await view.webContents.loadURL(`${panelOrigin()}/`);
+  } catch {
+    if (panel === view) closePanel();
+    throw new Error('Não foi possível abrir o painel. Confira a conexão.');
+  }
+  if (panel !== view) return;
+  win.contentView.addChildView(view);
+  fitPanel();
+  view.webContents.focus();
+}
+function closePanel() {
+  if (!panel) return;
+  win.contentView.removeChildView(panel);
+  panel.webContents.close();
+  panel = null;
+}
+// A sessão só vai para a página do próprio servidor.
+ipcMain.on('panel-session', (e) => {
+  const own = panel && e.sender === panel.webContents && e.senderFrame === e.sender.mainFrame && new URL(e.senderFrame.url).origin === panelOrigin();
+  e.returnValue = own && core.token ? { token: core.token, org: core.config.org } : null;
+});
+
+// Posição e cores para a janela de atualização aparecer no mesmo lugar.
+function look() {
+  const bounds = win.isMaximized() ? screen.getDisplayMatching(win.getBounds()).workArea : win.getBounds();
+  const colors = nativeTheme.shouldUseDarkColors
+    ? { bg: '#000000', text: '#ffffff', muted: '#ababab', fill: '#333333' }
+    : { bg: '#ffffff', text: '#000000', muted: '#5e5e5e', fill: '#e6e6e6' };
+  return { bounds, colors };
+}
+
 // ---------- atualização do próprio NextApps ----------
 // O instalador roda à parte, com o NextApps fechado, e a versão nova abre no fim.
 async function applySelf(hidden) {
   if (updating) return;
   updating = true;
   try {
-    await replaceSelf(await core.takeSelf({ hidden }), process.execPath);
+    const setup = await core.takeSelf({ hidden });
+    if (hidden) await replaceSelf(setup, process.execPath);
+    else await replaceSelfShowing(setup, process.execPath, { ...core.selfNews(), ...look() });
     app.quit();
   } catch (e) {
     updating = false;
@@ -93,10 +145,17 @@ const actions = {
   view: () => {},
   setServer: async ({ server }) => { await core.setServer(server); updateSelf(); },
   login: (data) => core.login(data),
-  logout: () => core.logout(),
+  logout: () => { closePanel(); return core.logout(); },
   selectOrg: (slug) => core.selectOrg(slug),
   refresh: async () => { await core.refresh({ force: true }); updateSelf(); await core.autoUpdate(actions.install); },
-  updateSelf: () => applySelf(false),
+  updateSelf: async () => {
+    if (!(await core.prepareSelf())) throw new Error('O NextApps já está atualizado.');
+    pushView();
+    await applySelf(false);
+  },
+  openPanel,
+  // O que mudou no painel aparece logo na lista de apps.
+  closePanel: async () => { closePanel(); await core.refresh(); },
   install: (id, version) => changeVersion(id, () => core.installApp(id, version)),
   run: (id, version) => core.runOnce(id, version),
   rollback: (id) => changeVersion(id, () => core.rollback(id)),
@@ -179,6 +238,7 @@ else {
     });
     win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
     win.webContents.on('will-navigate', (e) => e.preventDefault());
+    win.on('resize', fitPanel);
     if (!startHidden) win.once('ready-to-show', () => win.show());
     // Fechar a janela mantém o launcher na bandeja, cuidando das atualizações.
     win.on('close', (e) => {

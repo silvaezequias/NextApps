@@ -1,4 +1,5 @@
 // Programas com instalador próprio: executa o instalador e consulta a lista de aplicativos do Windows.
+import fs from 'node:fs';
 import path from 'node:path';
 import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
@@ -60,13 +61,38 @@ Start-Process -FilePath $env:NEXTAPPS_EXE`;
 // Um processo filho direto morre junto com o NextApps, e o PowerShell não abre com "detached".
 // Por isso o filho só abre um segundo PowerShell, que continua vivo sozinho.
 const LAUNCH = 'Start-Process -FilePath $env:NEXTAPPS_SHELL -ArgumentList $env:NEXTAPPS_REPLACE -WindowStyle Hidden -ErrorAction Stop';
-export async function replaceSelf(setup, exe) {
+// Abre um PowerShell que continua vivo depois que o NextApps fecha. O comando não pode ter aspas duplas.
+const launch = (dir, command, env) => wait(spawn(POWERSHELL, ['-NoProfile', '-NonInteractive', '-Command', LAUNCH], {
   // A pasta de trabalho não pode ser a do programa, que vai ser substituída.
-  const code = await wait(spawn(POWERSHELL, ['-NoProfile', '-NonInteractive', '-Command', LAUNCH], {
-    cwd: path.dirname(setup), windowsHide: true, stdio: 'ignore',
-    env: { ...process.env, NEXTAPPS_FILE: setup, NEXTAPPS_EXE: exe, NEXTAPPS_SHELL: POWERSHELL, NEXTAPPS_REPLACE: `-NoProfile -NonInteractive -Command "${REPLACE}"` },
-  }));
-  if (code !== 0) throw new Error('Não foi possível iniciar a atualização do NextApps.');
+  cwd: dir, windowsHide: true, stdio: 'ignore',
+  env: { ...process.env, ...env, NEXTAPPS_SHELL: POWERSHELL, NEXTAPPS_REPLACE: `-NoProfile -NonInteractive -Command "${command}"` },
+}));
+export async function replaceSelf(setup, exe) {
+  if (await launch(path.dirname(setup), REPLACE, { NEXTAPPS_FILE: setup, NEXTAPPS_EXE: exe }) !== 0) throw new Error('Não foi possível iniciar a atualização do NextApps.');
+}
+
+// A mesma troca, com uma janela que mostra o andamento e as novidades. Volta quando ela já está na tela.
+// O que o instalador grava, em relação ao próprio tamanho: descompacta o pacote e copia os arquivos. Medido na 0.4.0.
+const WRITTEN = 8;
+const SHOW = '& ([scriptblock]::Create([IO.File]::ReadAllText($env:NEXTAPPS_SCRIPT)))';
+export async function replaceSelfShowing(setup, exe, info, seconds = 15) {
+  const dir = path.dirname(setup);
+  const file = (name) => path.join(dir, name);
+  // Copiados para fora do programa, que vai ser substituído.
+  const from = path.join(import.meta.dirname, 'update');
+  for (const name of fs.readdirSync(from)) fs.writeFileSync(file(name), fs.readFileSync(path.join(from, name)));
+  fs.writeFileSync(file('icon.png'), fs.readFileSync(path.join(import.meta.dirname, 'ui', 'icon.png')));
+  const [ready, cancel] = [file('pronto'), file('cancelado')];
+  for (const f of [ready, cancel]) fs.rmSync(f, { force: true });
+  fs.writeFileSync(file('update.json'), JSON.stringify({ pid: process.pid, ...info, setup, exe, ready, cancel, expected: fs.statSync(setup).size * WRITTEN }));
+  const code = await launch(dir, SHOW, { NEXTAPPS_SCRIPT: file('updater.ps1'), NEXTAPPS_DATA: file('update.json') });
+  for (let n = 0; code === 0 && n < seconds * 10; n++) {
+    if (fs.existsSync(ready)) return;
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  // Sem a janela (PowerShell restrito, por exemplo), a atualização continua valendo.
+  fs.writeFileSync(cancel, '');
+  await replaceSelf(setup, exe);
 }
 
 export async function runProgram(file, args, cwd) {

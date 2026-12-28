@@ -2,7 +2,9 @@ const $ = (id) => document.getElementById(id);
 const root = $('root');
 const dialog = $('dialog');
 let session = JSON.parse(sessionStorage.getItem('nextapps') ?? 'null');
-let slug = null;
+// Dentro do launcher, a barra dele já mostra o nome do programa e da pessoa.
+const inApp = Boolean(window.nextappsApp);
+let slug = session?.org ?? null;
 let data = null;
 let tab = 'apps';
 let toastTimer;
@@ -130,12 +132,12 @@ async function load() {
 function render(orgs) {
   const tabs = { apps: 'Apps', members: 'Pessoas', groups: 'Grupos', machines: 'Máquinas' };
   root.replaceChildren(
-    h('div', { class: 'top' }, h('h1', {}, 'NextApps'),
+    h('div', { class: 'top' }, !inApp && h('h1', {}, 'NextApps'),
       h('select', { ariaLabel: 'Organização', onchange: (e) => { slug = e.target.value; act(() => {}); } },
         orgs.map((o) => h('option', { value: o.slug, selected: o.slug === slug }, o.name))),
       session.user.isOwner && h('button', { onclick: newOrg }, 'Nova organização'),
-      h('span', { class: 'who muted' }, session.user.name),
-      h('button', { onclick: async () => { await api('POST', '/api/logout').catch(() => {}); signOut(); } }, 'Sair')),
+      !inApp && h('span', { class: 'who muted' }, session.user.name),
+      !inApp && h('button', { onclick: async () => { await api('POST', '/api/logout').catch(() => {}); signOut(); } }, 'Sair')),
     data ? h('nav', {}, Object.entries(tabs).map(([id, label]) => {
       const b = h('button', { onclick: () => { tab = id; render(orgs); } }, label);
       b.setAttribute('aria-current', String(tab === id));

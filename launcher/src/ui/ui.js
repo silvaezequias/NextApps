@@ -10,8 +10,10 @@ let search = '';
 let detailsId = null;
 let toastTimer;
 let filter = 'all';
-// Tela aberta quando não é a dos apps: 'home' (organizações) ou 'login'.
+// Tela aberta quando não é a dos apps: 'home' (organizações), 'login', 'panel' ou 'update'.
 let screen = null;
+let applying = false; // a pessoa mandou atualizar o NextApps
+let told = false;
 const prefs = { layout: 'grid', sort: 'name', ...JSON.parse(localStorage.getItem('prefs') ?? '{}') };
 function setPref(key, value) {
   prefs[key] = value;
@@ -48,7 +50,13 @@ async function call(action, ...args) {
 }
 function setView(next) {
   view = next;
+  if (screen === 'panel' && !view.isAdmin) return go(null);
   render();
+  const { result } = view.self;
+  if (result && !told) {
+    told = true;
+    notify(result.ok ? `NextApps atualizado para a versão ${result.version}.` : `A atualização para a versão ${result.version} não foi concluída. Tente de novo.`);
+  }
 }
 
 function formScreen({ title, text, action, label, fields, back }) {
@@ -81,6 +89,7 @@ const loginScreen = () => formScreen({
     ['Senha', { name: 'password', type: 'password', autocomplete: 'current-password' }]],
 });
 function go(next) {
+  if (screen === 'panel' && next !== 'panel') call('closePanel');
   screen = next;
   render();
 }
@@ -96,9 +105,36 @@ function home() {
     !view.orgs.length && view.offline && h('button', { onclick: () => call('refresh') }, 'Tentar de novo'),
     selfNotice());
 }
-const selfNotice = () => view.self.update && h('div', { class: 'notice' },
-  h('span', {}, `O NextApps ${view.self.update} está pronto. Ele se atualiza sozinho quando você fechar esta janela.`),
-  h('button', { class: 'primary', onclick: async (e) => { e.currentTarget.disabled = true; await call('updateSelf'); } }, 'Atualizar agora'));
+const selfNotice = () => view.self.next && h('div', { class: 'notice' },
+  h('span', {}, `O NextApps ${view.self.next.version} está disponível.`),
+  h('button', { class: 'primary', onclick: () => go('update') }, 'Ver atualização'));
+
+// Etapa de atualização. Ao instalar, uma janela igual a esta assume o lugar do NextApps até ele voltar.
+async function applyUpdate() {
+  applying = true;
+  render();
+  await call('updateSelf');
+  applying = false;
+  render();
+}
+function selfStage() {
+  const { percent, update } = view.self;
+  if (percent !== null) return [`Baixando a versão ${view.self.next.version}`, percent];
+  if (applying) return [update ? 'Preparando a instalação' : 'Começando o download', update ? 100 : 0];
+  return update ? ['Baixada e pronta para instalar', 100] : ['Ainda não foi baixada', 0];
+}
+function updateScreen() {
+  const { next, version } = view.self;
+  const [stage, percent] = selfStage();
+  return h('div', { class: 'update' }, h('div', {},
+    h('h1', {}, applying ? 'Atualizando o NextApps' : 'Atualizar o NextApps'),
+    h('p', { class: 'muted' }, `${version}  →  ${next.version}`),
+    h('div', { class: 'stage' }, h('span', {}, stage), h('span', {}, `${percent}%`)),
+    h('progress', { max: 100, value: percent, ariaLabel: stage }),
+    !applying && h('div', { class: 'row' }, h('button', { class: 'primary', onclick: applyUpdate }, 'Atualizar agora'), h('button', { onclick: () => go(null) }, 'Depois')),
+    h('div', { class: 'notes' }, next.notes ? nodes(markdown(next.notes)) : h('p', {}, 'Esta versão não tem notas.')),
+    !applying && h('p', { class: 'muted small' }, `Publicada em ${date(next.createdAt)} · ${size(next.size)}. O NextApps fecha, instala e abre de novo sozinho.`)));
+}
 
 // Desenhos sólidos simples, no mesmo estilo dos logos.
 const GLYPHS = {
@@ -225,10 +261,17 @@ function bar() {
   return h('header', { class: 'bar' }, h('h1', {}, 'NextApps'),
     view.ready && [
       view.org && current() === 'apps' && h('button', { class: 'where', title: 'Ver as organizações', onclick: () => go('home') }, view.org.name),
+      current() === 'panel' && h('button', { class: 'where', onclick: () => go(null) }, 'Voltar aos apps'),
       h('span', { class: 'who' }, view.name),
-      view.loggedIn ? h('button', { onclick: () => call('logout') }, 'Sair')
+      view.isAdmin && !['panel', 'update'].includes(current()) && h('button', { title: 'Administrar apps, pessoas e grupos', onclick: openPanel }, 'Painel'),
+      view.loggedIn ? h('button', { onclick: () => { if (screen === 'panel') go(null); call('logout'); } }, 'Sair')
         : current() !== 'login' && h('button', { onclick: () => go('login') }, 'Entrar'),
     ]);
+}
+async function openPanel(e) {
+  e.currentTarget.disabled = true;
+  if (await call('openPanel')) return;
+  if (view.isAdmin) go('panel');
 }
 function checkedText() {
   if (view.offline) return 'Sem conexão com o servidor';
@@ -260,7 +303,7 @@ function shell() {
           if (!(await call('refresh'))) notify(view.offline ? 'Sem conexão com o servidor.' : view.apps.some((a) => a.update) ? 'Há atualizações disponíveis.' : 'Tudo atualizado.');
           button.disabled = false;
         }))),
-    (view.offline || view.self.update) && h('div', { class: 'notices' },
+    (view.offline || view.self.next) && h('div', { class: 'notices' },
       view.offline && h('p', { class: 'notice' }, 'Sem conexão com o servidor. Os apps instalados continuam funcionando.'),
       selfNotice()),
     list,
@@ -293,10 +336,12 @@ function renderDetails() {
 
 function current() {
   if (!view.ready) return 'server';
+  if (screen === 'update' && view.self.next) return 'update';
+  if (screen === 'panel') return 'panel';
   if (screen === 'login') return view.loggedIn ? 'apps' : 'login';
   return screen === 'home' || !view.org ? 'home' : 'apps';
 }
-const SCREENS = { server: serverScreen, login: loginScreen, home, apps: shell };
+const SCREENS = { server: serverScreen, login: loginScreen, home, apps: shell, update: updateScreen, panel: () => h('div', {}) };
 
 function render() {
   const typing = document.activeElement?.id === 'search';
@@ -319,6 +364,11 @@ details.addEventListener('close', () => { detailsId = null; });
 api.onView(setView);
 setInterval(() => { const el = document.getElementById('checked'); if (el) el.textContent = checkedText(); }, 30_000);
 api.onProgress((p) => {
+  if (p.appId === 'self') {
+    view.self.percent = p.percent;
+    if (current() === 'update') render();
+    return;
+  }
   progress.set(p.appId, p);
   const app = view.ready && view.apps.find((a) => a.id === p.appId);
   if (!app) return;

@@ -245,7 +245,7 @@ export function createApp({ db, github, setupCode = '', launcherRepo = LAUNCHER_
   // A mais nova que a pessoa pode receber: beta só para quem recebe beta.
   async function launcherFor(beta) {
     const v = (await launcherRow()).versions.find((x) => x.channel === 'stable' || beta);
-    return v ? { version: v.version, sha256: v.sha256, size: v.size, createdAt: v.createdAt } : null;
+    return v ? { version: v.version, sha256: v.sha256, size: v.size, notes: v.notes ?? '', createdAt: v.createdAt } : null;
   }
 
   // Endereço temporário do arquivo no GitHub. Pedidos repetidos usam o mesmo, para não gastar o limite da chave.
@@ -322,7 +322,8 @@ export function createApp({ db, github, setupCode = '', launcherRepo = LAUNCHER_
   // Tudo o que o launcher precisa em uma única chamada: organizações, catálogo da escolhida e inventário da máquina.
   route('POST', '/api/check', async ({ user, body }) => {
     const orgs = await publicOrgs();
-    const me = { user: user ? { username: user.username, name: user.name } : null, orgs };
+    const isAdmin = Boolean(user) && (await orgsOf(user)).some((o) => o.role === 'admin');
+    const me = { user: user ? { username: user.username, name: user.name, isAdmin } : null, orgs };
     const force = body.force === true;
     const slug = orgs.find((o) => o.slug === body.org)?.slug;
     if (!slug) {

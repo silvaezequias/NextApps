@@ -201,6 +201,17 @@ test('o botão principal é escolhido por app, e só vale para portáteis', asyn
   assert.equal((await s.overview()).apps.find((a) => a.id === data.id).action, 'run');
 });
 
+test('a consulta diz quem é administrador, para o launcher mostrar o painel', async (t) => {
+  const s = await startServer(t);
+  await s.admin('POST', '/members', { username: 'adm', name: 'Adm', password: 'senha-adm', role: 'admin' });
+  await s.admin('POST', '/members', { username: 'ana', name: 'Ana', password: 'senha-ana' });
+  const isAdmin = async (token) => (await s.check(token)).data.user?.isAdmin;
+  assert.equal(await isAdmin(s.owner), true);
+  assert.equal(await isAdmin(await s.login('adm', 'senha-adm')), true);
+  assert.equal(await isAdmin(await s.login('ana', 'senha-ana')), false);
+  assert.equal(await isAdmin(null), undefined);
+});
+
 test('todo app inicial tem logo, e só imagens são aceitas', async (t) => {
   const s = await startServer(t);
   const { apps } = await s.overview();
@@ -214,9 +225,10 @@ test('entrega a versão mais nova do próprio NextApps e guarda qual cada máqui
   const s = await startServer(t);
   const latest = async (extra) => (await s.check(s.owner, extra)).data.launcher;
   s.gh.release('acme/nextapps', 'v0.9.0', { 'NextApps-Setup-0.9.0.exe': exe('nove') });
-  s.gh.release('acme/nextapps', 'v0.10.0', { 'outro.exe': exe('outro'), 'NextApps-Setup-0.10.0.exe': exe('dez') });
+  s.gh.release('acme/nextapps', 'v0.10.0', { 'outro.exe': exe('outro'), 'NextApps-Setup-0.10.0.exe': exe('dez') }, { body: '- Novidade' });
   s.gh.release('acme/nextapps', 'v0.11.0', { 'NextApps-Setup-0.11.0.exe': exe('beta') }, { prerelease: true });
   assert.equal((await latest({ launcher: '0.9.0' })).version, '0.10.0');
+  assert.equal((await latest({ launcher: '0.9.0' })).notes, '- Novidade');
   assert.equal((await s.overview()).machines[0].launcher, '0.9.0');
 
   const { url } = (await s.call(s.owner, 'GET', '/api/launcher/0.10.0/file')).data;

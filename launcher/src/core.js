@@ -15,6 +15,7 @@ import { promisify } from 'node:util';
 import { pipeline } from 'node:stream/promises';
 import { Readable, Transform } from 'node:stream';
 import { compareVersions, VERSION_RE } from './version.js';
+import { newsBlocks, newsOf } from './news.js';
 import { findProgram, installedPrograms, programVersion, runProgram, splitCommand } from './windows.js';
 
 const run = promisify(execFile);
@@ -114,6 +115,8 @@ export class Launcher {
     this.busy = new Set();
     for (const key of Object.keys(this.state.installs)) this.cleanup(key);
     this.selfReady = null;
+    this.selfPercent = null; // andamento do download da próxima versão
+    this.selfResult = null; // como terminou a última troca pedida pela pessoa
     this.cleanSelf();
   }
 
@@ -151,6 +154,7 @@ export class Launcher {
     this.setCatalog(null);
     delete this.config.token;
     delete this.config.name;
+    delete this.config.isAdmin;
     delete this.config.nextCheck;
     this.saveConfig();
   }
@@ -176,7 +180,7 @@ export class Launcher {
     await this.refresh();
   }
   setProfile({ user, orgs }) {
-    if (user) this.config.name = user.name;
+    if (user) Object.assign(this.config, { name: user.name, isAdmin: user.isAdmin === true });
     this.config.orgs = orgs.filter((o) => UUID_RE.test(o.id));
     if (!orgs.some((o) => o.slug === this.config.org)) this.config.org = null;
     this.saveConfig();
@@ -529,12 +533,16 @@ export class Launcher {
       this.cleanSelf();
       const tmp = path.join(this.tmpDir, randomUUID());
       try {
-        await this.download(release, tmp, () => {}, `/api/launcher/${release.version}/file`);
+        await this.download(release, tmp, (percent) => {
+          this.selfPercent = percent;
+          this.onProgress({ appId: 'self', percent });
+        }, `/api/launcher/${release.version}/file`);
         fs.mkdirSync(this.updateDir, { recursive: true });
         fs.rmSync(file, { force: true });
         await renameRetry(tmp, file);
       } finally {
         fs.rmSync(tmp, { force: true });
+        this.selfPercent = null;
       }
     }
     this.selfReady = release.version;
@@ -561,10 +569,22 @@ export class Launcher {
     this.saveConfig();
     return file;
   }
+  // O que a janela de atualização mostra enquanto o NextApps está fechado.
+  selfNews() { return { from: this.version, version: this.selfRelease.version, news: newsBlocks(this.selfRelease.notes) }; }
   // Na primeira abertura depois da troca, diz se a janela deve continuar escondida, como estava.
   finishSelf() {
     const done = this.config.selfUpdate;
-    if (!done || done.version !== this.version) return false;
+    if (!done) return false;
+    if (done.version !== this.version) {
+      // Avisa uma vez só. A anotação fica, para não tentar sozinho de novo logo em seguida.
+      if (!done.hidden && !done.told) {
+        this.selfResult = { ok: false, version: done.version };
+        done.told = true;
+        this.saveConfig();
+      }
+      return false;
+    }
+    if (!done.hidden) this.selfResult = { ok: true, version: done.version };
     delete this.config.selfUpdate;
     this.saveConfig();
     return done.hidden;
@@ -582,7 +602,11 @@ export class Launcher {
   }
 
   view() {
-    const self = { version: this.version, update: this.selfReady && this.selfRelease ? this.selfReady : null };
+    const next = this.selfRelease;
+    const self = {
+      version: this.version, update: this.selfReady && next ? this.selfReady : null, percent: this.selfPercent, result: this.selfResult,
+      next: next && { version: next.version, size: next.size, createdAt: next.createdAt, notes: newsOf(next.notes) },
+    };
     if (!this.config.server) return { ready: false, self };
     const apps = (this.catalog?.apps ?? []).map((a) => {
       const i = this.install(a.id);
@@ -603,7 +627,7 @@ export class Launcher {
       });
     }
     return {
-      ready: true, loggedIn: Boolean(this.token), self, name: this.config.name ?? '', username: this.config.username ?? '', server: this.config.server, offline: this.offline, checkedAt: this.config.checkedAt ?? null,
+      ready: true, loggedIn: Boolean(this.token), isAdmin: Boolean(this.token && this.config.isAdmin), self, name: this.config.name ?? '', username: this.config.username ?? '', server: this.config.server, offline: this.offline, checkedAt: this.config.checkedAt ?? null,
       orgs: this.config.orgs ?? [], org: this.org ?? null, order: this.catalog?.order ?? null, apps,
     };
   }

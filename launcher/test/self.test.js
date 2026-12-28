@@ -6,6 +6,7 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 import { Launcher } from '../src/core.js';
+import { newsBlocks, newsOf } from '../src/news.js';
 import { exe, startServer } from '../../server/test/helpers.js';
 
 async function setup(t) {
@@ -13,7 +14,7 @@ async function setup(t) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'nextapps-self-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const make = (version) => new Launcher({ root, version, programs: async () => [] });
-  const release = (v) => s.gh.release('acme/nextapps', `v${v}`, { [`NextApps-Setup-${v}.exe`]: exe(v) });
+  const release = (v, extra) => s.gh.release('acme/nextapps', `v${v}`, { [`NextApps-Setup-${v}.exe`]: exe(v) }, extra);
   return { s, root, make, release, login: (l) => l.setServer(s.base) };
 }
 
@@ -64,6 +65,45 @@ test('não volta de versão, não usa arquivo alterado e não se atualiza pelo c
   assert.deepEqual(fs.readFileSync(file), exe('0.2.0'), 'baixa de novo');
 });
 
+test('mostra o andamento, as novidades e como terminou a atualização pedida pela pessoa', async (t) => {
+  const { root, make, release, login } = await setup(t);
+  release('0.2.0', { body: '## Novidades\n\n- Painel **no app**\n\n## Instalar\n\nBaixe o arquivo.' });
+  const l = make('0.1.0');
+  const seen = [];
+  l.onProgress = (p) => seen.push(p, l.view().self.percent);
+  await login(l);
+  assert.equal(l.view().self.next.version, '0.2.0');
+  assert.equal(l.view().self.next.notes, '## Novidades\n\n- Painel **no app**');
+  await l.prepareSelf();
+  assert.deepEqual(seen, [{ appId: 'self', percent: 100 }, 100]);
+  assert.equal(l.view().self.percent, null);
+  await l.takeSelf();
+  assert.equal(l.selfNews().news[1].runs[1].text, 'no app');
+
+  const failed = make('0.1.0');
+  assert.equal(failed.finishSelf(), false);
+  assert.deepEqual(failed.view().self.result, { ok: false, version: '0.2.0' });
+  const again = make('0.1.0');
+  again.finishSelf();
+  assert.equal(again.view().self.result, null, 'avisa uma vez só');
+  const updated = make('0.2.0');
+  assert.equal(updated.finishSelf(), false);
+  assert.deepEqual(updated.view().self.result, { ok: true, version: '0.2.0' });
+  assert.equal(updated.view().self.next, null);
+  assert.deepEqual(fs.readdirSync(path.join(root, 'update')), []);
+});
+
+test('novidades viram blocos simples, sem a parte de instalar', () => {
+  assert.equal(newsOf('a\n## Instalar\nb\n## Mais\nc'), 'a\n## Mais\nc');
+  assert.equal(newsOf(undefined), '');
+  assert.deepEqual(newsBlocks('# T\n- um **dois**\n  - tres\n\nfim'), [
+    { kind: 'title', level: 0, runs: [{ text: 'T', bold: false }] },
+    { kind: 'item', level: 1, runs: [{ text: 'um ', bold: false }, { text: 'dois', bold: true }] },
+    { kind: 'item', level: 2, runs: [{ text: 'tres', bold: false }] },
+    { kind: 'text', level: 0, runs: [{ text: 'fim', bold: false }] },
+  ]);
+});
+
 test('troca o programa com ele já fechado e o abre de novo, mesmo se a instalação falhar', async (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'nextapps troca-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10 }));
@@ -76,8 +116,8 @@ test('troca o programa com ele já fechado e o abre de novo, mesmo se a instala�
   fs.copyFileSync(file('setup.exe'), file('app.exe'));
   const windows = pathToFileURL(path.join(import.meta.dirname, '..', 'src', 'windows.js'));
   // Quem pede a troca termina na hora, como o launcher.
-  const replace = (setup) => execFileSync(process.execPath, ['--input-type=module', '-e',
-    `import { replaceSelf } from '${windows}'; await replaceSelf(process.argv[1], process.argv[2]); process.exit(0);`, file(setup), file('app.exe')]);
+  const replace = (setup, run = 'replaceSelf(process.argv[1], process.argv[2])') => execFileSync(process.execPath, ['--input-type=module', '-e',
+    `import { replaceSelf, replaceSelfShowing } from '${windows}'; await ${run}; process.exit(0);`, file(setup), file('app.exe')]);
   const opened = async () => {
     for (let i = 0; i < 100 && !fs.existsSync(file('app.exe.txt')); i++) await new Promise((r) => setTimeout(r, 200));
     await new Promise((r) => setTimeout(r, 200));
@@ -94,4 +134,23 @@ test('troca o programa com ele já fechado e o abre de novo, mesmo se a instala�
   fs.writeFileSync(file('quebrado.exe'), 'isto não é um programa');
   replace('quebrado.exe');
   assert.equal((await opened())[0], '');
+
+  // Com a janela de andamento, fora da área visível para não atrapalhar quem está testando.
+  const info = JSON.stringify({
+    from: '0.1.0', version: '0.2.0', news: newsBlocks('# T\n- item **forte**\n\ntexto'), bounds: { x: -4000, y: 0, width: 800, height: 600 },
+    colors: { bg: '#000000', text: '#ffffff', muted: '#ababab', fill: '#333333' },
+  });
+  const showing = (seconds) => `replaceSelfShowing(process.argv[1], process.argv[2], ${info}, ${seconds})`;
+  fs.rmSync(file('setup.exe.txt'));
+  replace('setup.exe', showing(30));
+  assert.ok(fs.existsSync(file('pronto')), 'só fecha o NextApps com a janela na tela');
+  assert.equal((await opened())[0], '');
+  assert.match(fs.readFileSync(file('setup.exe.txt'), 'utf8'), /^--updated \/S\|/);
+  replace('quebrado.exe', showing(30));
+  assert.equal((await opened())[0], '', 'instalador com defeito: o NextApps volta');
+  // A janela não abriu a tempo: atualiza sem ela, uma vez só.
+  replace('setup.exe', showing(0));
+  assert.equal((await opened())[0], '');
+  await new Promise((r) => setTimeout(r, 3000));
+  assert.equal(fs.existsSync(file('app.exe.txt')), false);
 });
